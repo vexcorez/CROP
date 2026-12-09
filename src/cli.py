@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import torch
 
 from src.audit.export_latex import export_latex_dossier
 from src.audit.verify_all import verify_discoveries
@@ -19,6 +20,10 @@ from src.dsl.tokenizer import (
     to_latex,
     to_prefix_tokens,
 )
+from src.model.transformer import CROPModelConfig, CROPTransformer
+from src.narrator.model import NarratorConfig, NarratorTransformer
+from src.narrator.translator import NarratorBrain
+from src.narrator.vocab import NarratorTokenizer
 from src.search.ce_refuter import CERefuter
 from src.search.mcts_prover import MCTSProver
 
@@ -78,6 +83,16 @@ def main(argv: list[str] | None = None) -> int:
     p_aud.add_argument("--export-latex", action="store_true")
     p_aud.add_argument("--out-tex", type=str, default="reports/crop_discoveries.tex")
     p_aud.add_argument("--figures-dir", type=str, default="reports/figures")
+
+    p_ask = sub.add_parser("ask", help="Ask a graph-theory question in plain English.")
+    p_ask.add_argument("question", type=str, help="Plain-English math question or conjecture.")
+    p_ask.add_argument("--math-weights", type=str, default=None)
+    p_ask.add_argument("--narrator-weights", type=str, default=None)
+    p_ask.add_argument("--model-config", type=str, default="configs/model_20m.yaml")
+    p_ask.add_argument("--simulations", type=int, default=64)
+    p_ask.add_argument("--max-generations", type=int, default=10)
+    p_ask.add_argument("--seed", type=int, default=42)
+    p_ask.add_argument("--json", action="store_true", help="Output structured JSON.")
 
     args = parser.parse_args(argv)
 
@@ -142,6 +157,39 @@ def main(argv: list[str] | None = None) -> int:
             tex = export_latex_dossier(vdir, args.out_tex, args.figures_dir)
             summary["tex_path"] = str(tex)
         print(json.dumps(summary, indent=2))
+        return 0
+
+    if args.command == "ask":
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        math_model: CROPTransformer | None = None
+        if args.math_weights and Path(args.math_weights).exists():
+            m_cfg = CROPModelConfig.from_yaml(args.model_config)
+            math_model = CROPTransformer(m_cfg).to(device)
+            math_model.load_state_dict(
+                torch.load(Path(args.math_weights), map_location=device, weights_only=True)
+            )
+
+        nar_model: NarratorTransformer | None = None
+        tok = NarratorTokenizer()
+        if args.narrator_weights and Path(args.narrator_weights).exists():
+            nar_model = NarratorTransformer(NarratorConfig(vocab_size=tok.vocab_size)).to(device)
+            nar_model.load_state_dict(
+                torch.load(Path(args.narrator_weights), map_location=device, weights_only=True)
+            )
+
+        brain = NarratorBrain(model=nar_model, tokenizer=tok, device=device)
+        result = brain.solve_english_question(
+            args.question,
+            math_model=math_model,
+            simulations=args.simulations,
+            max_generations=args.max_generations,
+            seed=args.seed,
+        )
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            print(f"[Translator: {result['translator_source']}] {result['spec_summary']}")
+            print(result["explanation"])
         return 0
 
     return 1

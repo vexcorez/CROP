@@ -1,0 +1,683 @@
+"""NarratorBrain middleman: safe English <-> DSL translation and zero-hallucination explanations."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+import sympy
+import torch
+
+from src.audit.hog_check import identify_named_graph
+from src.dsl.ast_nodes import ConjectureSpec, DSLParseError, ExprNode
+from src.dsl.tokenizer import (
+    canonicalize,
+    encode_conjecture,
+    load_vocab,
+    parse_relation_prefix,
+    to_latex,
+    to_prefix_tokens,
+)
+from src.kernel.evaluator import (
+    audit_counterexample,
+    build_screening_battery,
+    evaluate_batch,
+)
+from src.kernel.tactics import ProofEnv
+from src.narrator.model import NarratorTransformer
+from src.narrator.vocab import NarratorTokenizer
+from src.search.ce_refuter import CERefuter, RefuteResult
+from src.search.extremal_opt import ExtremalOptimizer, ExtremalResult
+from src.search.mcts_prover import MCTSProver, ProofResult
+
+_CLASS_KEYWORDS: tuple[tuple[str, str], ...] = (
+    ("triangle-free", "CLASS_TRIFREE"),
+    ("triangle free", "CLASS_TRIFREE"),
+    ("claw-free", "CLASS_CLAWFREE"),
+    ("claw free", "CLASS_CLAWFREE"),
+    ("bipartite", "CLASS_BIP"),
+    ("3-regular", "CLASS_CUBIC"),
+    ("cubic", "CLASS_CUBIC"),
+    ("regular", "CLASS_REG"),
+    ("planar", "CLASS_PLANAR"),
+    ("tree", "CLASS_TREE"),
+    ("trees", "CLASS_TREE"),
+    ("connected", "CLASS_CONN"),
+)
+
+_INV_SYNONYMS: tuple[tuple[str, str], ...] = (
+    ("second largest eigenvalue", "LAM_2"),
+    ("largest laplacian eigenvalue", "MU_N"),
+    ("algebraic connectivity", "MU_2"),
+    ("laplacian spectral radius", "MU_N"),
+    ("smallest eigenvalue", "LAM_N"),
+    ("largest eigenvalue", "LAM_1"),
+    ("spectral radius", "LAM_1"),
+    ("spectral gap", "SPEC_GAP"),
+    ("maximum degree", "D_MAX"),
+    ("max degree", "D_MAX"),
+    ("minimum degree", "D_MIN"),
+    ("min degree", "D_MIN"),
+    ("average degree", "D_AVG"),
+    ("mean degree", "D_AVG"),
+    ("first zagreb index", "ZAGREB_1"),
+    ("zagreb index", "ZAGREB_1"),
+    ("zero forcing number", "ZERO_FORCE"),
+    ("zero-forcing number", "ZERO_FORCE"),
+    ("zero forcing", "ZERO_FORCE"),
+    ("independence number", "ALPHA"),
+    ("clique number", "OMEGA"),
+    ("chromatic number", "CHI"),
+    ("domination number", "DOM"),
+    ("matching number", "MATCHING"),
+    ("number of triangles", "TRIANGLES"),
+    ("triangles", "TRIANGLES"),
+    ("number of vertices", "N"),
+    ("vertices", "N"),
+    ("number of edges", "M"),
+    ("edges", "M"),
+    ("graph energy", "ENERGY"),
+    ("energy", "ENERGY"),
+    ("wiener index", "WIENER"),
+    ("wiener", "WIENER"),
+    ("randic index", "RANDIC"),
+    ("randic", "RANDIC"),
+    ("harmonic index", "HARMONIC"),
+    ("harmonic", "HARMONIC"),
+    ("diameter", "DIAM"),
+    ("radius", "RAD"),
+    ("d_max", "D_MAX"),
+    ("d_min", "D_MIN"),
+    ("d_avg", "D_AVG"),
+    ("lam_1", "LAM_1"),
+    ("lambda_1", "LAM_1"),
+    ("lambda1", "LAM_1"),
+    ("lam_2", "LAM_2"),
+    ("lambda_2", "LAM_2"),
+    ("lambda2", "LAM_2"),
+    ("lam_n", "LAM_N"),
+    ("lambda_n", "LAM_N"),
+    ("mu_2", "MU_2"),
+    ("mu_n", "MU_N"),
+    ("spec_gap", "SPEC_GAP"),
+    ("zagreb_1", "ZAGREB_1"),
+    ("zero_force", "ZERO_FORCE"),
+    ("alpha", "ALPHA"),
+    ("omega", "OMEGA"),
+    ("chi", "CHI"),
+    ("gamma", "DOM"),
+    ("dom", "DOM"),
+    ("nu", "MATCHING"),
+)
+
+_RELATION_PATTERNS: tuple[tuple[str, str, bool], ...] = (
+    (r"<=", "LEQ", False),
+    (r">=", "LEQ", True),
+    (r"\bless than or equal to\b", "LEQ", False),
+    (r"\bgreater than or equal to\b", "LEQ", True),
+    (r"\bno more than\b", "LEQ", False),
+    (r"\bbounded above by\b", "LEQ", False),
+    (r"\bbounded below by\b", "LEQ", True),
+    (r"\bat most\b", "LEQ", False),
+    (r"\bat least\b", "LEQ", True),
+    (r"\bstrictly less than\b", "LT", False),
+    (r"\bstrictly greater than\b", "LT", True),
+    (r"\bless than\b", "LT", False),
+    (r"\bgreater than\b", "LT", True),
+    (r"\bequals\b", "EQ", False),
+    (r"\bequal to\b", "EQ", False),
+    (r"<", "LT", False),
+    (r">", "LT", True),
+    (r"=", "EQ", False),
+)
+
+_HUMAN_INV_NAME: dict[str, str] = {
+    "N": "number of vertices (n)",
+    "M": "number of edges (m)",
+    "D_MAX": "maximum degree (Delta)",
+    "D_MIN": "minimum degree (delta)",
+    "D_AVG": "average degree (2m/n)",
+    "LAM_1": "spectral radius (lambda_1)",
+    "LAM_2": "second adjacency eigenvalue (lambda_2)",
+    "LAM_N": "smallest adjacency eigenvalue (lambda_n)",
+    "MU_2": "algebraic connectivity (mu_2)",
+    "MU_N": "largest Laplacian eigenvalue (mu_n)",
+    "ENERGY": "graph energy E(G)",
+    "SPEC_GAP": "spectral gap (lambda_1 - lambda_2)",
+    "DIAM": "diameter D(G)",
+    "RAD": "radius r(G)",
+    "WIENER": "Wiener index W(G)",
+    "RANDIC": "Randic index R(G)",
+    "HARMONIC": "Harmonic index H(G)",
+    "ZAGREB_1": "first Zagreb index M_1(G)",
+    "MATCHING": "matching number nu(G)",
+    "TRIANGLES": "triangle count T(G)",
+    "ALPHA": "independence number alpha(G)",
+    "OMEGA": "clique number omega(G)",
+    "CHI": "chromatic number chi(G)",
+    "DOM": "domination number gamma(G)",
+    "ZERO_FORCE": "zero forcing number Z(G)",
+}
+
+_HUMAN_TACTIC_NAME: dict[str, str] = {
+    "TAC_HANDSHAKE": "Handshaking lemma (average degree = 2m/n)",
+    "TAC_RAYLEIGH_LOW": "Rayleigh quotient bound (spectral radius >= average degree)",
+    "TAC_SPEC_DELTA_UP": "Perron-Frobenius bound (spectral radius <= maximum degree)",
+    "TAC_SPEC_EDGE_UP": "Spectral edge bound (spectral radius <= sqrt(2m))",
+    "TAC_DEG_ORDER": "Degree ordering (delta <= average degree <= Delta)",
+    "TAC_EDGE_COMPLETE": "Simple graph edge cap (2m <= n(n - 1))",
+    "TAC_TREE_LOWER": "Connectivity edge bound (m >= n - 1)",
+    "TAC_WILF_UP": "Wilf's theorem (chromatic number <= spectral radius + 1)",
+    "TAC_CLIQUE_CHI": "Clique-chromatic bound (omega <= chi)",
+    "TAC_ALPHA_CHI": "Independence-chromatic bound (alpha * chi >= n)",
+    "TAC_MATCH_ORDER": "Matching upper bound (2 * nu <= n)",
+    "TAC_DIAM_RAD": "Radius-diameter inequality (r <= D <= 2r)",
+    "TAC_MCCLELLAND": "McClelland's energy bound (E(G) <= sqrt(2mn))",
+    "TAC_ZAGREB_CS": "Cauchy-Schwarz Zagreb lower bound (M_1 >= 4m^2 / n)",
+    "TAC_RANDIC_BOUND": "Randic upper bound (R(G) <= n / 2)",
+    "TAC_MANTEL": "Mantel's theorem (m <= n^2 / 4)",
+    "TAC_AM_GM": "AM-GM inequality",
+    "TAC_SQUARE_POS": "Square both non-negative sides",
+    "TAC_DIFF_EXPAND": "Algebraic expansion & common denominator",
+    "TAC_TRANSITIVE_UB": "Regular graph spectral identity",
+    "TAC_TRANSITIVE_LB": "Tree edge identity (m = n - 1)",
+    "TAC_CLOSE_DOMAIN": "Domain positivity closure (QED)",
+}
+
+
+def _detect_graph_class(text: str) -> str:
+    low = text.lower()
+    for kw, cls_tok in _CLASS_KEYWORDS:
+        if kw in low:
+            return cls_tok
+    return "CLASS_CONN"
+
+
+def _normalize_math_phrase(raw: str) -> str:
+    s = raw.strip()
+    # Preserve case-sensitive Greek symbols before lowercasing
+    s = re.sub(r"\bDelta\b", " D_MAX ", s)
+    s = re.sub(r"\bdelta\b", " D_MIN ", s)
+    s = s.lower()
+
+    # Strip conversational framing and sentence punctuation
+    s = re.sub(r"[?!.]", " ", s)
+    for phrase in (
+        "prove or disprove that",
+        "prove or disprove",
+        "verify whether",
+        "is it true that",
+        "show that",
+        "prove that",
+        "disprove that",
+        "for any connected simple graph",
+        "for every connected simple graph",
+        "for all connected simple graphs",
+        "for connected triangle-free graphs",
+        "for any triangle-free graph",
+        "for connected bipartite graphs",
+        "for any bipartite graph",
+        "for connected cubic graphs",
+        "for any 3-regular graph",
+        "for connected regular graphs",
+        "for any regular graph",
+        "for connected planar graphs",
+        "for any planar graph",
+        "for connected graphs",
+        "for any connected graph",
+        "for every connected graph",
+        "for all connected graphs",
+        "in any connected graph",
+        "in every connected graph",
+        "for every tree",
+        "for any tree",
+        "for trees",
+        "on connected graphs",
+        "for all graphs",
+        "is ",
+        "does ",
+        "are ",
+        "the ",
+        "a ",
+        "an ",
+        "in any graph",
+        "of a graph",
+        "of the graph",
+        "of g",
+        "(g)",
+    ):
+        s = re.sub(r"\b" + re.escape(phrase.strip()) + r"\b", " ", s) if phrase.strip().isalpha() else s.replace(phrase, " ")
+    # Remove commas left by stripped preambles unless inside min()/max()
+    if "min(" not in s and "max(" not in s:
+        s = s.replace(",", " ")
+    s = s.strip(" ,")
+
+    # Normalize English arithmetic & fractions
+    s = s.replace("square root of", " sqrt ")
+    s = s.replace("natural log of", " log ")
+    s = s.replace("absolute value of", " abs ")
+    s = s.replace("one half", " (1 / 2) ")
+    s = s.replace("one third", " (1 / 3) ")
+    s = s.replace("one quarter", " (1 / 4) ")
+    s = s.replace("two thirds", " (2 / 3) ")
+    s = s.replace("three halves", " (3 / 2) ")
+    s = s.replace("divided by", " / ")
+    s = s.replace("multiplied by", " * ")
+    s = re.sub(r"\bplus\b", " + ", s)
+    s = re.sub(r"\bminus\b", " - ", s)
+    s = re.sub(r"\btimes\b", " * ", s)
+    s = re.sub(r"\bover\b", " / ", s)
+    s = re.sub(r"\bsquared\b", " ^ 2 ", s)
+
+    # Longest-match invariant names
+    for syn, tok in _INV_SYNONYMS:
+        s = re.sub(r"(?<![A-Za-z0-9_])" + re.escape(syn) + r"(?![A-Za-z0-9_])", f" {tok} ", s)
+
+    # Handle shorthand single-letter symbols n, m, e(g), r, d
+    s = re.sub(r"\bd_max\b", " D_MAX ", s, flags=re.IGNORECASE)
+    s = re.sub(r"\bd_min\b", " D_MIN ", s, flags=re.IGNORECASE)
+
+    # Expand implicit multiplication like 2m, 2mn, 4(n-1)^2, (n-1)n
+    # First separate digits followed by letters/parens: 2m -> 2 * m, 4( -> 4 * (
+    s = re.sub(r"(\d)([a-zA-Z(])", r"\1 * \2", s)
+    s = re.sub(r"(\))([a-zA-Z0-9(])", r"\1 * \2", s)
+
+    # Map lowercase m, n, r, e after expansion (only standalone single letters)
+    def _expand_short_ident(m_obj: re.Match[str]) -> str:
+        word = m_obj.group(0)
+        if word in {"n", "m", "e"}:
+            return {"n": "N", "m": "M", "e": "ENERGY"}[word]
+        if word == "mn":
+            return "M * N"
+        return word
+
+    s = re.sub(r"\b[a-z]+\b", _expand_short_ident, s)
+    s = s.replace("d(g)", " DIAM ").replace("r(g)", " RAD ")
+    return " ".join(s.split())
+
+
+_EXPR_TOKEN_RE = re.compile(r"\^2|\^|[A-Z][A-Z0-9_]*|\d+|[+\-*/(),|]")
+
+
+def _const_node(num: int, den: int = 1) -> ExprNode:
+    rat_map = {
+        (0, 1): "C_0",
+        (1, 1): "C_1",
+        (2, 1): "C_2",
+        (3, 1): "C_3",
+        (4, 1): "C_4",
+        (5, 1): "C_5",
+        (6, 1): "C_6",
+        (1, 2): "C_HALF",
+        (1, 3): "C_THIRD",
+        (1, 4): "C_QUARTER",
+        (2, 3): "C_TWOTHIRDS",
+        (3, 2): "C_THREEHALVES",
+    }
+    if (num, den) in rat_map:
+        return ExprNode(rat_map[(num, den)])
+    if den != 1:
+        return ExprNode("DIV", (_const_node(num, 1), _const_node(den, 1)))
+    if num < 0:
+        return ExprNode("NEG", (_const_node(-num, 1),))
+    for f in (6, 5, 4, 3, 2):
+        if num % f == 0:
+            return ExprNode("MUL", (_const_node(f, 1), _const_node(num // f, 1)))
+    return ExprNode("ADD", (ExprNode("C_6"), _const_node(num - 6, 1)))
+
+
+class _ExprParser:
+    def __init__(self, tokens: list[str], valid_invs: set[str]) -> None:
+        self.tokens = tokens
+        self.pos = 0
+        self.valid_invs = valid_invs
+
+    def peek(self) -> str | None:
+        return self.tokens[self.pos] if self.pos < len(self.tokens) else None
+
+    def consume(self, expected: str | None = None) -> str:
+        tok = self.peek()
+        if tok is None:
+            raise DSLParseError("Unexpected end of expression")
+        if expected is not None and tok != expected:
+            raise DSLParseError(f"Expected {expected!r}, got {tok!r}")
+        self.pos += 1
+        return tok
+
+    def parse(self) -> ExprNode:
+        node = self._parse_add_sub()
+        if self.pos != len(self.tokens):
+            raise DSLParseError(f"Unparsed trailing expression tokens: {self.tokens[self.pos:]}")
+        return node
+
+    def _parse_add_sub(self) -> ExprNode:
+        node = self._parse_mul_div()
+        while self.peek() in {"+", "-"}:
+            op = self.consume()
+            rhs = self._parse_mul_div()
+            node = ExprNode("ADD" if op == "+" else "SUB", (node, rhs))
+        return node
+
+    def _parse_mul_div(self) -> ExprNode:
+        node = self._parse_unary()
+        while self.peek() in {"*", "/"}:
+            op = self.consume()
+            rhs = self._parse_unary()
+            if op == "/":
+                # Collapse simple rational literals like 1/2 -> C_HALF
+                if node.token == "C_1" and rhs.token in {"C_2", "C_3", "C_4"}:
+                    den = int(rhs.token.split("_")[1])
+                    node = _const_node(1, den)
+                    continue
+                if node.token == "C_2" and rhs.token == "C_3":
+                    node = ExprNode("C_TWOTHIRDS")
+                    continue
+                if node.token == "C_3" and rhs.token == "C_2":
+                    node = ExprNode("C_THREEHALVES")
+                    continue
+                node = ExprNode("DIV", (node, rhs))
+            else:
+                node = ExprNode("MUL", (node, rhs))
+        return node
+
+    def _parse_unary(self) -> ExprNode:
+        tok = self.peek()
+        if tok == "-":
+            self.consume("-")
+            return ExprNode("NEG", (self._parse_unary(),))
+        if tok in {"SQRT", "LOG", "ABS"}:
+            self.consume()
+            if self.peek() == "(":
+                self.consume("(")
+                inner = self._parse_add_sub()
+                self.consume(")")
+            else:
+                inner = self._parse_postfix()
+            return ExprNode(tok, (inner,))
+        return self._parse_postfix()
+
+    def _parse_postfix(self) -> ExprNode:
+        node = self._parse_primary()
+        while self.peek() in {"^2", "^"}:
+            tok = self.consume()
+            if tok == "^":
+                exp = self.consume()
+                if exp != "2":
+                    raise DSLParseError(f"Only ^2 power is supported in DSL, got ^{exp}")
+            node = ExprNode("POW2", (node,))
+        return node
+
+    def _parse_primary(self) -> ExprNode:
+        tok = self.peek()
+        if tok is None:
+            raise DSLParseError("Unexpected end of expression")
+        if tok == "(":
+            self.consume("(")
+            inner = self._parse_add_sub()
+            self.consume(")")
+            return inner
+        if tok in {"MIN", "MAX"}:
+            self.consume()
+            self.consume("(")
+            a = self._parse_add_sub()
+            self.consume(",")
+            b = self._parse_add_sub()
+            self.consume(")")
+            return ExprNode(tok, (a, b))
+        if tok.isdigit():
+            self.consume()
+            return _const_node(int(tok))
+        if tok in self.valid_invs:
+            self.consume()
+            return ExprNode(tok)
+        raise DSLParseError(f"Unrecognized token {tok!r} in English expression")
+
+
+def _parse_english_expr(side_raw: str, valid_invs: set[str]) -> ExprNode:
+    norm = _normalize_math_phrase(side_raw)
+    # Uppercase function keywords sqrt, log, abs, min, max
+    for fn in ("sqrt", "log", "abs", "min", "max"):
+        norm = re.sub(rf"\b{fn}\b", fn.upper(), norm, flags=re.IGNORECASE)
+    raw_tokens = _EXPR_TOKEN_RE.findall(norm)
+    if not raw_tokens:
+        raise DSLParseError(f"Empty expression side from {side_raw!r}")
+    return canonicalize(_ExprParser(raw_tokens, valid_invs).parse())
+
+
+def deterministic_english_to_spec(text: str) -> ConjectureSpec:
+    """Deterministically translate an English graph-theory question into a validated ConjectureSpec."""
+    graph_class = _detect_graph_class(text)
+    vocab_tokens = load_vocab()["tokens"]
+    valid_invs = {
+        tok for tok, meta in vocab_tokens.items() if meta["category"] in {"inv_tier1", "inv_tier2"}
+    }
+
+    split_match = None
+    matched_rel = ""
+    flip_sides = False
+    for pat, rel_tok, flip in _RELATION_PATTERNS:
+        m = re.search(pat, text, flags=re.IGNORECASE)
+        if m is not None:
+            split_match = m
+            matched_rel = rel_tok
+            flip_sides = flip
+            break
+
+    if split_match is None:
+        raise DSLParseError(f"Could not find a comparison relation (<=, >=, <, >, =) in: {text!r}")
+
+    left_raw = text[: split_match.start()]
+    right_raw = text[split_match.end() :]
+
+    lhs = _parse_english_expr(left_raw, valid_invs)
+    rhs = _parse_english_expr(right_raw, valid_invs)
+    if flip_sides:
+        lhs, rhs = rhs, lhs
+
+    spec = ConjectureSpec(
+        graph_class=graph_class,
+        relation=matched_rel,
+        lhs=lhs,
+        rhs=rhs,
+    )
+    encode_conjecture(spec, mode="CONJECTURE")
+    return spec
+
+
+class NarratorBrain:
+    """Middleman combining neural translation (with strict DSL gate) and plain-English explanations."""
+
+    def __init__(
+        self,
+        model: NarratorTransformer | None = None,
+        tokenizer: NarratorTokenizer | None = None,
+        device: str | torch.device = "cpu",
+    ) -> None:
+        self.model = model
+        self.tokenizer = tokenizer if tokenizer is not None else NarratorTokenizer()
+        self.device = torch.device(device)
+
+    @torch.no_grad()
+    def english_to_spec(self, text: str) -> tuple[ConjectureSpec, str]:
+        """Translate English to a strictly validated ConjectureSpec, returning (spec, source)."""
+        if self.model is not None:
+            src_ids = torch.tensor(
+                [self.tokenizer.encode_english(text, task_token="<TASK_EN2DSL>")],
+                dtype=torch.long,
+                device=self.device,
+            )
+            gen_ids = self.model.generate(src_ids, max_new_tokens=64)
+            dsl_tokens = self.tokenizer.decode_dsl_tokens(gen_ids)
+            if len(dsl_tokens) >= 8 and dsl_tokens[0] == "BOS" and dsl_tokens[-1] == "EOS":
+                try:
+                    cls_tok = dsl_tokens[2]
+                    rel_toks = dsl_tokens[4:-1]
+                    spec = parse_relation_prefix(rel_toks, graph_class=cls_tok)
+                    encode_conjecture(spec, mode="CONJECTURE")
+                    return spec, "neural"
+                except (DSLParseError, IndexError, KeyError):
+                    pass
+
+        return deterministic_english_to_spec(text), "deterministic"
+
+    def explain_spec(self, spec: ConjectureSpec) -> str:
+        """Render a ConjectureSpec into clear human-readable text + prefix summary."""
+        cls_names = {
+            "CLASS_CONN": "all connected graphs (n >= 3)",
+            "CLASS_TREE": "all trees (n >= 3)",
+            "CLASS_BIP": "all connected bipartite graphs",
+            "CLASS_REG": "all connected regular graphs",
+            "CLASS_CUBIC": "all connected cubic (3-regular) graphs",
+            "CLASS_TRIFREE": "all connected triangle-free graphs",
+            "CLASS_CLAWFREE": "all connected claw-free graphs",
+            "CLASS_PLANAR": "all connected planar graphs",
+        }
+        rel_words = {"LEQ": "<=", "LT": "<", "EQ": "="}[spec.relation]
+        prefix = [spec.relation] + to_prefix_tokens(spec.lhs) + to_prefix_tokens(spec.rhs)
+        return (
+            f"Domain: {cls_names.get(spec.graph_class, spec.graph_class)} | "
+            f"LaTeX: {to_latex(spec)} | Prefix ({rel_words}): {' '.join(prefix)}"
+        )
+
+    def explain_proof(self, spec: ConjectureSpec, proof_res: ProofResult) -> str:
+        """Turn a verified ProofEnv tactic sequence into a step-by-step plain-English proof."""
+        if not proof_res.proved:
+            return "No formal proof was found within the search budget."
+        env = ProofEnv(spec)
+        lines = [
+            f"PROVED TRUE for {spec.graph_class}.",
+            f"We want to show the non-negative gap D_0 = {sympy.srepr(env.goal)} -> ({env.goal}) >= 0:",
+        ]
+        for i, tac in enumerate(proof_res.tactics, start=1):
+            desc = _HUMAN_TACTIC_NAME.get(tac, tac)
+            res = env.step(tac)
+            lines.append(f"  Step {i} [{desc}]: remaining gap becomes ({res.goal}) >= 0.")
+        lines.append("Every step passed exact symbolic monotonicity checks. QED.")
+        return "\n".join(lines)
+
+    def explain_disproof(self, spec: ConjectureSpec, refute_res: RefuteResult) -> str:
+        """Turn a 50-digit audited counterexample into a plain-English explanation."""
+        if not refute_res.refuted or refute_res.graph is None or refute_res.audit_verdict is None:
+            return "No counterexample was found."
+        g = refute_res.graph
+        named = identify_named_graph(g)
+        name_tag = f" (famous graph: {named.name}, {named.hog_id})" if named is not None else ""
+        return (
+            f"DISPROVED (FALSE) for {spec.graph_class}.\n"
+            f"Counterexample: simple connected graph on {g.number_of_nodes()} vertices and "
+            f"{g.number_of_edges()} edges{name_tag}.\n"
+            f"Canonical graph6 code: {refute_res.audit_verdict.graph6}\n"
+            f"Verified 50-digit violation margin (LHS - RHS): {refute_res.audit_verdict.margin_50dp}."
+        )
+
+    def explain_extremal(self, spec: ConjectureSpec, ext_res: ExtremalResult) -> str:
+        """Summarize extremal boundary findings and invariant drivers in plain English."""
+        lines = [
+            f"UNBROKEN across tested graphs for {spec.graph_class}.",
+            f"Closest observed margin to equality: {ext_res.best_margin:.6f}.",
+        ]
+        if ext_res.top_graphs:
+            top0 = ext_res.top_graphs[0]
+            named = identify_named_graph(top0["graph6"])
+            tag = f" ({named.name})" if named is not None else ""
+            lines.append(
+                f"Sharpest witness graph: n={top0['num_nodes']} vertices, graph6={top0['graph6']}{tag}, margin={top0['margin']:.6f}."
+            )
+        if ext_res.saliency_ranking:
+            top_invs = ", ".join(_HUMAN_INV_NAME.get(k, k) for k, _ in ext_res.saliency_ranking[:3])
+            lines.append(f"Top graph properties driving the gap: {top_invs}.")
+        return "\n".join(lines)
+
+    def solve_english_question(
+        self,
+        text: str,
+        math_model: torch.nn.Module | None = None,
+        simulations: int = 64,
+        max_generations: int = 10,
+        node_schedule: tuple[int, ...] = (4, 6, 8, 10, 12),
+        seed: int = 42,
+    ) -> dict[str, Any]:
+        """Full middleman pipeline: English -> Math Brain -> Kernel Verification -> Plain English."""
+        spec, translator_source = self.english_to_spec(text)
+        spec_summary = self.explain_spec(spec)
+        prefix_tokens = [spec.relation] + to_prefix_tokens(spec.lhs) + to_prefix_tokens(spec.rhs)
+
+        # 1. Fast screen on canonical battery subset before MCTS
+        battery = build_screening_battery(seed=seed, target_size=64)
+        screen_res = evaluate_batch(spec, battery, eps=1e-7)
+        for g, r in zip(battery, screen_res, strict=True):
+            if r.valid and r.is_counterexample:
+                verdict = audit_counterexample(spec, g, eps=1e-9)
+                if verdict.verified:
+                    ref_res = RefuteResult(
+                        refuted=True,
+                        graph=g,
+                        graph6=verdict.graph6,
+                        margin=r.margin,
+                        audit_verdict=verdict,
+                        generations_used=0,
+                    )
+                    return {
+                        "status": "disproved",
+                        "translator_source": translator_source,
+                        "graph_class": spec.graph_class,
+                        "prefix_tokens": prefix_tokens,
+                        "latex": to_latex(spec),
+                        "spec_summary": spec_summary,
+                        "graph6": verdict.graph6,
+                        "margin_50dp": verdict.margin_50dp,
+                        "explanation": self.explain_disproof(spec, ref_res),
+                    }
+
+        # 2. Symbolic proof attempt via MCTS
+        if spec.relation in {"LEQ", "LT"}:
+            prover = MCTSProver(model=math_model, device=self.device, seed=seed)
+            proof_res = prover.prove(spec, simulations=simulations)
+            if proof_res.proved:
+                return {
+                    "status": "proved",
+                    "translator_source": translator_source,
+                    "graph_class": spec.graph_class,
+                    "prefix_tokens": prefix_tokens,
+                    "latex": to_latex(spec),
+                    "spec_summary": spec_summary,
+                    "tactics": proof_res.tactics,
+                    "explanation": self.explain_proof(spec, proof_res),
+                }
+
+        # 3. Deep Cross-Entropy RL counterexample hunt
+        refuter = CERefuter(
+            model=math_model,
+            device=self.device,
+            population_size=64,
+            generations_per_order=max_generations,
+            seed=seed,
+        )
+        ref_res = refuter.refute(spec, node_schedule=node_schedule, max_generations=max_generations)
+        if ref_res.refuted and ref_res.audit_verdict is not None:
+            return {
+                "status": "disproved",
+                "translator_source": translator_source,
+                "graph_class": spec.graph_class,
+                "prefix_tokens": prefix_tokens,
+                "latex": to_latex(spec),
+                "spec_summary": spec_summary,
+                "graph6": ref_res.audit_verdict.graph6,
+                "margin_50dp": ref_res.audit_verdict.margin_50dp,
+                "explanation": self.explain_disproof(spec, ref_res),
+            }
+
+        # 4. Unbroken survivor -> Extremal & saliency summary
+        opt = ExtremalOptimizer(top_k=5, generations=3, population_size=32, seed=seed)
+        ext_res = opt.optimize(spec, order=6)
+        return {
+            "status": "unbroken",
+            "translator_source": translator_source,
+            "graph_class": spec.graph_class,
+            "prefix_tokens": prefix_tokens,
+            "latex": to_latex(spec),
+            "spec_summary": spec_summary,
+            "best_margin": ext_res.best_margin,
+            "top_graphs": ext_res.top_graphs,
+            "explanation": self.explain_extremal(spec, ext_res),
+        }

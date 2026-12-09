@@ -1,4 +1,4 @@
-"""Lightweight local Streamlit viewer for CROP metrics.jsonl and data/discoveries/."""
+"""Lightweight local Streamlit viewer and plain-English ask interface for CROP."""
 
 from __future__ import annotations
 
@@ -34,14 +34,42 @@ def render_streamlit_app(
     metrics_path: str | Path = "checkpoints/selfplay/metrics.jsonl",
     discoveries_dir: str | Path = "data/discoveries",
 ) -> None:
-    """Render Streamlit dashboard when streamlit is installed."""
+    """Render Streamlit dashboard with plain-English Ask CROP + discovery viewer."""
     if importlib.util.find_spec("streamlit") is None:
         raise RuntimeError("streamlit is not installed; install streamlit to run the UI.")
     st = importlib.import_module("streamlit")
 
+    from src.dsl.ast_nodes import DSLParseError
+    from src.narrator.translator import NarratorBrain
+
     st.set_page_config(page_title="CROP Discovery Dashboard", layout="wide")
     st.title("CROP Mathematical Discovery Engine")
+    st.caption("Two-Brain Architecture: English Narrator Middleman + Zero-Hallucination Math Kernel")
 
+    st.subheader("Ask CROP in Plain English")
+    examples = [
+        "For any connected graph, is the average degree at most the largest eigenvalue?",
+        "Is the spectral radius at most the square root of the number of edges?",
+        "For any connected graph, is the chromatic number at most maximum degree + 1?",
+        "Is graph energy at most 2n - 2 for all connected graphs?",
+    ]
+    selected = st.selectbox("Pick an example question (or type your own below):", ["(Custom)"] + examples)
+    default_q = examples[0] if selected == "(Custom)" else selected
+    question = st.text_input("Question:", value=default_q)
+
+    if st.button("Solve / Prove / Disprove", type="primary"):
+        brain = NarratorBrain()
+        try:
+            with st.spinner("Translating and verifying with the Math Kernel..."):
+                result = brain.solve_english_question(question)
+            st.success(f"Status: {result['status'].upper()} (Translator: {result['translator_source']})")
+            st.markdown(f"**Formal Translation:** `{result['spec_summary']}`")
+            st.latex(result["latex"])
+            st.text(result["explanation"])
+        except (DSLParseError, ValueError, RuntimeError) as exc:
+            st.error(f"Could not parse question: {exc}")
+
+    st.divider()
     metrics = load_metrics_jsonl(metrics_path)
     logs = load_discovery_logs(discoveries_dir)
 

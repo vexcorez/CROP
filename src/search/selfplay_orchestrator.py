@@ -36,6 +36,9 @@ from src.model.transformer import (
     CROPTransformer,
     compute_multitask_loss,
 )
+from src.narrator.dataset import build_narrator_pairs, build_narrator_warmup_dataset
+from src.narrator.model import NarratorConfig, NarratorTransformer
+from src.narrator.vocab import NarratorTokenizer
 from src.search.ce_refuter import CERefuter
 from src.search.extremal_opt import ExtremalOptimizer
 from src.search.mcts_prover import MCTSProver
@@ -158,6 +161,38 @@ class ReplayBuffer:
         return batch
 
 
+class NarratorReplayBuffer:
+    """Replay buffer of bidirectional (English <-> DSL) sequence pairs for Narrator training."""
+
+    def __init__(self, max_size: int = 20000) -> None:
+        self.max_size = max_size
+        self.pairs: deque[dict[str, list[int]]] = deque(maxlen=max_size)
+
+    def __len__(self) -> int:
+        return len(self.pairs)
+
+    def add_pairs(self, items: list[dict[str, list[int]]]) -> None:
+        for item in items:
+            self.pairs.append(
+                {
+                    "src_ids": list(item["src_ids"]),
+                    "tgt_ids": list(item["tgt_ids"]),
+                }
+            )
+
+    def state_dict(self) -> dict[str, Any]:
+        return {"max_size": self.max_size, "pairs": list(self.pairs)}
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        self.pairs = deque(state.get("pairs", []), maxlen=self.max_size)
+
+    def sample_batch(self, batch_size: int, rng: np.random.Generator) -> tuple[torch.Tensor, torch.Tensor]:
+        idx = rng.integers(0, len(self.pairs), size=min(batch_size, len(self.pairs)))
+        src_seqs = [self.pairs[int(i)]["src_ids"] for i in idx]
+        tgt_seqs = [self.pairs[int(i)]["tgt_ids"] for i in idx]
+        return _pad_sequences(src_seqs), _pad_sequences(tgt_seqs)
+
+
 def _is_symbolic_tautology(spec: ConjectureSpec) -> bool:
     """Reject constant tautologies like 0 <= 0."""
     if spec.lhs == spec.rhs:
@@ -195,6 +230,8 @@ class SelfPlayOrchestrator:
         discoveries_dir: str | Path = "data/discoveries",
         checkpoint_dir: str | Path | None = None,
         targets_path: str | Path = "data/open_conjectures/targets.json",
+        train_narrator: bool = False,
+        narrator_model: NarratorTransformer | None = None,
     ) -> None:
         self.model = model
         self.cfg = selfplay_cfg.get("selfplay", selfplay_cfg)
@@ -253,6 +290,25 @@ class SelfPlayOrchestrator:
         )
         self.battery = build_screening_battery(seed=seed, target_size=500)
         self.seen_hashes: set[str] = set()
+
+        self.train_narrator = train_narrator
+        self.narrator_tokenizer: NarratorTokenizer | None = None
+        self.narrator_model: NarratorTransformer | None = narrator_model
+        self.narrator_optimizer: torch.optim.AdamW | None = None
+        self.narrator_replay: NarratorReplayBuffer | None = None
+        if self.train_narrator:
+            self.narrator_tokenizer = NarratorTokenizer()
+            if self.narrator_model is None:
+                self.narrator_model = NarratorTransformer(
+                    NarratorConfig(vocab_size=self.narrator_tokenizer.vocab_size)
+                )
+            self.narrator_model = self.narrator_model.to(self.device)
+            self.narrator_optimizer = torch.optim.AdamW(
+                self.narrator_model.parameters(),
+                lr=3.0e-4,
+                weight_decay=0.01,
+            )
+            self.narrator_replay = NarratorReplayBuffer(max_size=20000)
 
     def _load_target_candidates(self, mode: str) -> list[dict[str, Any]]:
         if not self.targets_path.exists():
@@ -386,6 +442,41 @@ class SelfPlayOrchestrator:
             if "replay_buffer" in info["extra"]:
                 self.replay.load_state_dict(info["extra"]["replay_buffer"])
 
+        if self.train_narrator and self.narrator_model is not None and self.narrator_optimizer is not None and self.narrator_replay is not None:
+            nar_ckpt_path = self.ckpt_dir / "narrator_latest.pt"
+            if resume is not None and nar_ckpt_path.exists():
+                nar_info = load_checkpoint(
+                    nar_ckpt_path,
+                    self.narrator_model,
+                    optimizer=self.narrator_optimizer,
+                    map_location=self.device,
+                    restore_rng=False,
+                )
+                if "narrator_replay" in nar_info["extra"]:
+                    self.narrator_replay.load_state_dict(nar_info["extra"]["narrator_replay"])
+            elif len(self.narrator_replay) == 0:
+                warmup_n = 120 if dry_run else 16000
+                warmup_pairs = build_narrator_warmup_dataset(
+                    num_pairs=warmup_n,
+                    seed=int(self.cfg.get("seed", 42)),
+                    targets_path=self.targets_path,
+                )
+                self.narrator_replay.add_pairs(warmup_pairs)
+                warmup_steps = 4 if dry_run else 300
+                self.narrator_model.train()
+                for _ in range(warmup_steps):
+                    src_b, tgt_b = self.narrator_replay.sample_batch(batch_size, self.rng)
+                    src_b, tgt_b = src_b.to(self.device), tgt_b.to(self.device)
+                    self.narrator_optimizer.zero_grad(set_to_none=True)
+                    if use_amp:
+                        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                            n_loss = self.narrator_model.compute_loss(src_b, tgt_b)
+                    else:
+                        n_loss = self.narrator_model.compute_loss(src_b, tgt_b)
+                    n_loss.backward()
+                    torch.nn.utils.clip_grad_norm_(self.narrator_model.parameters(), 1.0)
+                    self.narrator_optimizer.step()
+
         t0 = time.monotonic()
         epoch_summaries: list[dict[str, Any]] = []
 
@@ -404,6 +495,10 @@ class SelfPlayOrchestrator:
                 spec: ConjectureSpec = cand["spec"]
                 excl = set(cand.get("exclude_graph6", []))
                 prefix_toks = [spec.relation] + to_prefix_tokens(spec.lhs) + to_prefix_tokens(spec.rhs)
+                if self.train_narrator and self.narrator_tokenizer is not None and self.narrator_replay is not None:
+                    self.narrator_replay.add_pairs(
+                        build_narrator_pairs([spec], self.narrator_tokenizer, self.rng, variants_per_spec=1)
+                    )
 
                 # Stage 2: Fast 500-graph canonical screening
                 screen_pool = (
@@ -545,6 +640,33 @@ class SelfPlayOrchestrator:
                 if losses:
                     mean_loss = float(np.mean(losses))
 
+            narrator_loss_val = 0.0
+            if (
+                self.train_narrator
+                and self.narrator_model is not None
+                and self.narrator_optimizer is not None
+                and self.narrator_replay is not None
+                and len(self.narrator_replay) > 0
+            ):
+                self.narrator_model.train()
+                n_steps = 4 if dry_run else max(50, grad_steps // 2)
+                n_losses: list[float] = []
+                for _ in range(n_steps):
+                    src_b, tgt_b = self.narrator_replay.sample_batch(batch_size, self.rng)
+                    src_b, tgt_b = src_b.to(self.device), tgt_b.to(self.device)
+                    self.narrator_optimizer.zero_grad(set_to_none=True)
+                    if use_amp:
+                        with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                            n_loss = self.narrator_model.compute_loss(src_b, tgt_b)
+                    else:
+                        n_loss = self.narrator_model.compute_loss(src_b, tgt_b)
+                    n_loss.backward()
+                    torch.nn.utils.clip_grad_norm_(self.narrator_model.parameters(), 1.0)
+                    self.narrator_optimizer.step()
+                    n_losses.append(float(n_loss.detach().item()))
+                if n_losses:
+                    narrator_loss_val = float(np.mean(n_losses))
+
             ep_summary = {
                 "epoch": epoch + 1,
                 "global_step": global_step,
@@ -554,6 +676,7 @@ class SelfPlayOrchestrator:
                 "extremal": extremal_cnt,
                 "replay_size": len(self.replay),
                 "mean_loss": mean_loss,
+                "narrator_loss": narrator_loss_val,
             }
             epoch_summaries.append(ep_summary)
             _append_jsonl(self.ckpt_dir / "metrics.jsonl", ep_summary)
@@ -566,6 +689,16 @@ class SelfPlayOrchestrator:
                 epoch=epoch + 1,
                 extra={"replay_buffer": self.replay.state_dict()},
             )
+            if self.train_narrator and self.narrator_model is not None and self.narrator_optimizer is not None and self.narrator_replay is not None:
+                save_checkpoint(
+                    self.ckpt_dir / "narrator_latest.pt",
+                    self.narrator_model,
+                    optimizer=self.narrator_optimizer,
+                    step=global_step,
+                    epoch=epoch + 1,
+                    extra={"narrator_replay": self.narrator_replay.state_dict()},
+                )
+                torch.save(self.narrator_model.state_dict(), self.ckpt_dir / "narrator_weights.pt")
 
         return {
             "epochs_completed": len(epoch_summaries),
@@ -588,6 +721,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--discoveries-dir", type=str, default="data/discoveries")
     parser.add_argument("--checkpoint-dir", type=str, default=None)
     parser.add_argument("--resume", type=str, default=None)
+    parser.add_argument("--train-narrator", action="store_true")
+    parser.add_argument("--narrator-weights", type=str, default=None)
     args = parser.parse_args(argv)
 
     with Path(args.config).open("r", encoding="utf-8") as f:
@@ -602,12 +737,22 @@ def main(argv: list[str] | None = None) -> None:
         state = torch.load(Path(args.weights), map_location=device, weights_only=True)
         model.load_state_dict(state)
 
+    nar_model: NarratorTransformer | None = None
+    if args.train_narrator:
+        tok = NarratorTokenizer()
+        nar_model = NarratorTransformer(NarratorConfig(vocab_size=tok.vocab_size)).to(device)
+        if args.narrator_weights and Path(args.narrator_weights).exists():
+            nar_state = torch.load(Path(args.narrator_weights), map_location=device, weights_only=True)
+            nar_model.load_state_dict(nar_state)
+
     orch = SelfPlayOrchestrator(
         model=model,
         selfplay_cfg=sp_cfg,
         device=device,
         discoveries_dir=args.discoveries_dir,
         checkpoint_dir=args.checkpoint_dir,
+        train_narrator=args.train_narrator,
+        narrator_model=nar_model,
     )
     out = orch.run(
         epochs=args.epochs,
