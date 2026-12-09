@@ -48,6 +48,7 @@ from src.utils.telemetry import (
     resolve_resume_path,
     save_checkpoint,
     set_deterministic_seeds,
+    strip_compiled_prefix,
 )
 
 
@@ -734,7 +735,7 @@ def main(argv: list[str] | None = None) -> None:
     model_cfg = CROPModelConfig.from_yaml(args.model_config)
     model = CROPTransformer(model_cfg).to(device)
     if args.weights and Path(args.weights).exists():
-        state = torch.load(Path(args.weights), map_location=device, weights_only=True)
+        state = strip_compiled_prefix(torch.load(Path(args.weights), map_location=device, weights_only=True))
         model.load_state_dict(state)
 
     nar_model: NarratorTransformer | None = None
@@ -742,7 +743,9 @@ def main(argv: list[str] | None = None) -> None:
         tok = NarratorTokenizer()
         nar_model = NarratorTransformer(NarratorConfig(vocab_size=tok.vocab_size)).to(device)
         if args.narrator_weights and Path(args.narrator_weights).exists():
-            nar_state = torch.load(Path(args.narrator_weights), map_location=device, weights_only=True)
+            nar_state = strip_compiled_prefix(
+                torch.load(Path(args.narrator_weights), map_location=device, weights_only=True)
+            )
             nar_model.load_state_dict(nar_state)
 
     orch = SelfPlayOrchestrator(

@@ -66,6 +66,13 @@ def save_checkpoint(
     return target
 
 
+def strip_compiled_prefix(state_dict: dict[str, Any]) -> dict[str, Any]:
+    """Strip '_orig_mod.' prefix added by torch.compile() if present."""
+    if not any(k.startswith("_orig_mod.") for k in state_dict):
+        return state_dict
+    return {k.removeprefix("_orig_mod."): v for k, v in state_dict.items()}
+
+
 def load_checkpoint(
     path: str | Path,
     model: torch.nn.Module,
@@ -76,7 +83,9 @@ def load_checkpoint(
 ) -> dict[str, Any]:
     """Load checkpoint and restore model, optimizer, scheduler, and RNG states."""
     ckpt = torch.load(Path(path), map_location=map_location, weights_only=False)
-    model.load_state_dict(ckpt["model_state_dict"])
+    state = strip_compiled_prefix(ckpt["model_state_dict"])
+    target_model = getattr(model, "_orig_mod", model)
+    target_model.load_state_dict(state)
 
     if optimizer is not None and ckpt.get("optimizer_state_dict") is not None:
         optimizer.load_state_dict(ckpt["optimizer_state_dict"])

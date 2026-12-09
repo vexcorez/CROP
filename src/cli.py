@@ -26,6 +26,7 @@ from src.narrator.translator import NarratorBrain
 from src.narrator.vocab import NarratorTokenizer
 from src.search.ce_refuter import CERefuter
 from src.search.mcts_prover import MCTSProver
+from src.utils.telemetry import strip_compiled_prefix
 
 
 def _resolve_spec(
@@ -166,7 +167,9 @@ def main(argv: list[str] | None = None) -> int:
             m_cfg = CROPModelConfig.from_yaml(args.model_config)
             math_model = CROPTransformer(m_cfg).to(device)
             math_model.load_state_dict(
-                torch.load(Path(args.math_weights), map_location=device, weights_only=True)
+                strip_compiled_prefix(
+                    torch.load(Path(args.math_weights), map_location=device, weights_only=True)
+                )
             )
 
         nar_model: NarratorTransformer | None = None
@@ -174,7 +177,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.narrator_weights and Path(args.narrator_weights).exists():
             nar_model = NarratorTransformer(NarratorConfig(vocab_size=tok.vocab_size)).to(device)
             nar_model.load_state_dict(
-                torch.load(Path(args.narrator_weights), map_location=device, weights_only=True)
+                strip_compiled_prefix(
+                    torch.load(Path(args.narrator_weights), map_location=device, weights_only=True)
+                )
             )
 
         brain = NarratorBrain(model=nar_model, tokenizer=tok, device=device)
