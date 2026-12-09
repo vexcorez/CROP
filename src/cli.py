@@ -95,6 +95,11 @@ def main(argv: list[str] | None = None) -> int:
     p_ask.add_argument("--seed", type=int, default=42)
     p_ask.add_argument("--json", action="store_true", help="Output structured JSON.")
 
+    p_ui = sub.add_parser("ui", help="Launch the CROP Glassmorphic Web UI.")
+    p_ui.add_argument("--host", type=str, default="127.0.0.1")
+    p_ui.add_argument("--port", type=int, default=8765)
+    p_ui.add_argument("--no-browser", action="store_true")
+
     args = parser.parse_args(argv)
 
     if args.command == "conjecture":
@@ -195,6 +200,12 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"[Translator: {result['translator_source']}] {result['spec_summary']}")
             print(result["explanation"])
+        return 0
+
+    if args.command == "ui":
+        from app.server import start_server
+
+        start_server(host=args.host, port=args.port, open_browser=not args.no_browser)
         return 0
 
     return 1

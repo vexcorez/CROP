@@ -1,0 +1,105 @@
+"""Integration tests for the CROP dark glassmorphic UI HTTP server."""
+
+from __future__ import annotations
+
+import json
+import threading
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+import pytest
+
+from app.server import create_server
+
+
+@pytest.fixture()
+def ui_server():
+    """Start the CROP UI server on an ephemeral localhost port for testing."""
+    server, state = create_server(host="127.0.0.1", port=0, repo_root=Path(__file__).resolve().parents[1])
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{port}", state
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2.0)
+
+
+def _post_json(url: str, payload: dict[str, object]) -> dict[str, object]:
+    """Send a JSON POST request and decode the JSON response."""
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        assert resp.status == 200
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def test_index_and_status(ui_server: tuple[str, object]) -> None:
+    """Verify static index HTML and engine status endpoint."""
+    base_url, _state = ui_server
+    with urllib.request.urlopen(f"{base_url}/", timeout=10) as resp:
+        assert resp.status == 200
+        html = resp.read().decode("utf-8")
+        assert '<div id="root">' in html
+
+    with urllib.request.urlopen(f"{base_url}/api/status", timeout=10) as resp:
+        assert resp.status == 200
+        status = json.loads(resp.read().decode("utf-8"))
+        assert status["math_params"] == 19823255
+
+
+def test_ask_prove_disprove_graph_and_conjecture(ui_server: tuple[str, object]) -> None:
+    """Verify prove, disprove, graph rendering PNG, and conjecture generation endpoints."""
+    base_url, _state = ui_server
+
+    proved = _post_json(
+        f"{base_url}/api/ask",
+        {
+            "question": "For any connected graph, is the average degree at most the largest eigenvalue?",
+            "model": "kernel-only",
+            "effort": "Medium",
+        },
+    )
+    assert proved["status"] == "proved"
+    assert isinstance(proved["thought_steps"], list)
+    assert len(proved["thought_steps"]) > 0
+
+    disproved = _post_json(
+        f"{base_url}/api/ask",
+        {
+            "question": "Is the spectral radius at most the square root of the number of edges?",
+            "model": "kernel-only",
+            "effort": "High",
+        },
+    )
+    assert disproved["status"] == "disproved"
+    g6 = str(disproved["graph6"])
+    assert g6
+    assert float(disproved["margin_50dp"]) > 1e-9
+
+    encoded_g6 = urllib.parse.quote(g6, safe="")
+    with urllib.request.urlopen(f"{base_url}/api/graph.png?g6={encoded_g6}", timeout=10) as resp:
+        assert resp.status == 200
+        assert resp.headers.get("Content-Type", "").startswith("image/png")
+        png_bytes = resp.read()
+        assert png_bytes.startswith(b"\x89PNG")
+
+    conjectures = _post_json(
+        f"{base_url}/api/ask",
+        {
+            "question": "/conjecture",
+            "model": "crop-20m",
+            "effort": "Low",
+        },
+    )
+    assert conjectures["status"] == "conjectures"
+    assert isinstance(conjectures["conjectures"], list)
+    assert len(conjectures["conjectures"]) == 5

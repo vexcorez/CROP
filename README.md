@@ -28,6 +28,12 @@ source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
 ```
 
+### Launch the Web UI (Recommended)
+```bash
+# Starts the local CROP API server and opens the dark glassmorphic UI at http://127.0.0.1:8765:
+crop ui
+```
+
 ### Ask CROP Questions in Plain English
 ```bash
 # Proves a theorem step-by-step:
