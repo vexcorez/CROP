@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 import threading
 import urllib.parse
 import urllib.request
@@ -103,3 +105,29 @@ def test_ask_prove_disprove_graph_and_conjecture(ui_server: tuple[str, object]) 
     assert conjectures["status"] == "conjectures"
     assert isinstance(conjectures["conjectures"], list)
     assert len(conjectures["conjectures"]) == 5
+
+
+def test_crop_ui_console_script_resolves_app_outside_repo(tmp_path: Path) -> None:
+    """Verify crop CLI and app.server resolve cleanly when launched outside the repo root."""
+    crop_exe = Path(sys.executable).parent / "crop.exe"
+    cmd = [str(crop_exe) if crop_exe.exists() else sys.executable]
+    if not crop_exe.exists():
+        cmd.extend(["-m", "src.cli"])
+    help_proc = subprocess.run(
+        [*cmd, "ui", "--help"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "--no-browser" in help_proc.stdout
+
+    import_proc = subprocess.run(
+        [sys.executable, "-c", "import app.server; print(app.server.start_server)"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "function start_server" in import_proc.stdout
+

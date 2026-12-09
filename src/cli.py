@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -203,6 +204,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "ui":
+        repo_root = str(Path(__file__).resolve().parents[1])
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
         from app.server import start_server
 
         start_server(host=args.host, port=args.port, open_browser=not args.no_browser)

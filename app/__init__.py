@@ -1,1 +1,1 @@
-"""Local dashboard viewer package for CROP metrics and discoveries."""
+"""CROP local web UI server and static bundle package."""
