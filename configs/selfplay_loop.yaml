@@ -1,1 +1,43 @@
-# Placeholder for Part 2 self-play configuration.
+selfplay:
+  seed: 42
+  precision: "bfloat16"
+  epochs: 25
+  max_wall_minutes: 60                   # Hard A100 guardrail per session
+  drive_checkpoint_dir: "/content/drive/MyDrive/crop_checkpoints/selfplay"
+
+  conjecture_gen:
+    samples_per_epoch: 400
+    temperature: 0.95
+    top_p: 0.92
+    max_new_tokens: 48
+    min_novelty_jaccard: 0.25            # Reject near-duplicate AST structures
+    allow_tier2_prob: 0.20               # Keep ~80% Tier-1 for fast throughput
+
+  refuter_rl:
+    node_schedule: [8, 10, 12, 16, 20]   # Escalate graph order only if small n survives
+    population_size: 512                 # Candidate graphs per CE generation
+    elite_fraction: 0.10                 # Top 10% margins guide policy update
+    generations_per_order: 25
+    smoothing_alpha: 0.70
+    mutation_rate: 0.05
+    max_tier2_nodes: 22                  # Hard cap when conjecture includes Tier-2 tokens
+
+  extremal_opt:
+    enabled_on_survivors: true
+    top_k_sharp_graphs: 10
+    sharpness_threshold: 0.05            # |margin| <= 0.05 qualifies as near-extremal
+    saliency_samples: 256
+
+  mcts_prover:
+    simulations_per_move: 96
+    max_proof_depth: 12
+    c_puct: 1.5
+    dirichlet_alpha: 0.3
+    dirichlet_eps: 0.25
+    timeout_sec_per_conjecture: 15.0
+
+  trainer_update:
+    replay_buffer_size: 50000
+    gradient_steps_per_epoch: 200
+    batch_size: 128
+    learning_rate: 1.0e-4

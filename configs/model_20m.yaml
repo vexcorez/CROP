@@ -1,1 +1,34 @@
-# Placeholder for Part 2 model configuration.
+model:
+  name: "crop_transformer_20m"
+  vocab_path: "configs/dsl_vocab.json"   # Dynamically resolves vocab_size (89 in v1.0.0)
+  max_seq_len: 128                       # Prefix conjecture + proof-step trace
+  d_model: 384
+  n_layers: 8
+  n_heads: 6
+  d_ff: 1536                             # SwiGLU hidden dim (3 matrices per layer)
+  dropout: 0.05
+  norm_eps: 1.0e-6
+  use_rope: true
+  max_graph_nodes: 32                    # Variable-n edge head supports n in [3, 32]
+  num_tactics: 22                        # Matches tactic tokens id 67..88 in dsl_vocab.json
+
+pretrain:
+  seed: 42
+  precision: "bfloat16"
+  compile_model: true
+  batch_size: 256
+  grad_accum_steps: 2                    # Effective batch size: 512
+  learning_rate: 4.0e-4
+  min_lr: 2.0e-5
+  weight_decay: 0.05
+  warmup_steps: 500
+  max_steps: 15000
+  grad_clip_norm: 1.0
+  loss_weights:
+    lm_conjecture: 1.0
+    tactic_policy: 1.5
+    edge_policy: 1.0
+    value_mse: 0.75
+  checkpoint_every_minutes: 15
+  max_wall_minutes: 90
+  drive_checkpoint_dir: "/content/drive/MyDrive/crop_checkpoints/pretrain"

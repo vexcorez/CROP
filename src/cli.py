@@ -1,0 +1,151 @@
+"""Local CLI entry point (`crop`) for conjecturing, disproving, proving, and auditing."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from src.audit.export_latex import export_latex_dossier
+from src.audit.verify_all import verify_discoveries
+from src.dsl.ast_nodes import ConjectureSpec
+from src.dsl.generator import sample_random_inequality
+from src.dsl.tokenizer import (
+    ast_hash,
+    parse_relation_prefix,
+    to_latex,
+    to_prefix_tokens,
+)
+from src.search.ce_refuter import CERefuter
+from src.search.mcts_prover import MCTSProver
+
+
+def _resolve_spec(
+    target_id: str | None,
+    prefix_tokens: list[str] | None,
+    graph_class: str,
+    targets_path: str | Path,
+) -> tuple[ConjectureSpec, list[str]]:
+    if prefix_tokens:
+        return parse_relation_prefix(prefix_tokens, graph_class=graph_class), []
+    if target_id:
+        with Path(targets_path).open("r", encoding="utf-8") as f:
+            entries = json.load(f).get("conjectures", [])
+        for e in entries:
+            if e["id"] == target_id:
+                return (
+                    parse_relation_prefix(e["prefix_tokens"], graph_class=e["graph_class"]),
+                    list(e.get("exclude_graph6", [])),
+                )
+        raise ValueError(f"Target ID {target_id!r} not found in {targets_path}")
+    raise ValueError("Provide either --target-id or --prefix-tokens")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="crop", description="CROP Mathematical Discovery CLI.")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_conj = sub.add_parser("conjecture", help="Sample random domain-safe conjectures.")
+    p_conj.add_argument("--count", type=int, default=5)
+    p_conj.add_argument("--class-name", type=str, default="CLASS_CONN")
+    p_conj.add_argument("--seed", type=int, default=42)
+    p_conj.add_argument("--allow-tier2", action="store_true")
+
+    p_dis = sub.add_parser("disprove", help="Hunt a counterexample with CE-RL + 50dp audit.")
+    p_dis.add_argument("--target-id", type=str, default=None)
+    p_dis.add_argument("--prefix-tokens", nargs="+", default=None)
+    p_dis.add_argument("--class-name", type=str, default="CLASS_CONN")
+    p_dis.add_argument("--targets-path", type=str, default="data/open_conjectures/targets.json")
+    p_dis.add_argument("--node-schedule", nargs="+", type=int, default=[4, 6, 8, 10])
+    p_dis.add_argument("--max-generations", type=int, default=10)
+    p_dis.add_argument("--population-size", type=int, default=64)
+    p_dis.add_argument("--seed", type=int, default=42)
+
+    p_prv = sub.add_parser("prove", help="Attempt symbolic proof via MCTS over ProofEnv.")
+    p_prv.add_argument("--target-id", type=str, default=None)
+    p_prv.add_argument("--prefix-tokens", nargs="+", default=None)
+    p_prv.add_argument("--class-name", type=str, default="CLASS_CONN")
+    p_prv.add_argument("--targets-path", type=str, default="data/open_conjectures/targets.json")
+    p_prv.add_argument("--simulations", type=int, default=64)
+    p_prv.add_argument("--seed", type=int, default=42)
+
+    p_aud = sub.add_parser("audit", help="Run zero-ML isolated verification and optional LaTeX export.")
+    p_aud.add_argument("--discoveries-dir", type=str, default="data/discoveries")
+    p_aud.add_argument("--verified-dir", type=str, default=None)
+    p_aud.add_argument("--export-latex", action="store_true")
+    p_aud.add_argument("--out-tex", type=str, default="reports/crop_discoveries.tex")
+    p_aud.add_argument("--figures-dir", type=str, default="reports/figures")
+
+    args = parser.parse_args(argv)
+
+    if args.command == "conjecture":
+        rng = np.random.default_rng(args.seed)
+        items: list[dict[str, Any]] = []
+        for _ in range(args.count):
+            spec = sample_random_inequality(
+                rng, max_depth=3, allow_tier2=args.allow_tier2, graph_class=args.class_name
+            )
+            items.append(
+                {
+                    "graph_class": spec.graph_class,
+                    "prefix_tokens": [spec.relation] + to_prefix_tokens(spec.lhs) + to_prefix_tokens(spec.rhs),
+                    "latex": to_latex(spec),
+                    "ast_hash": ast_hash(spec),
+                }
+            )
+        print(json.dumps(items, indent=2))
+        return 0
+
+    if args.command == "disprove":
+        spec, excl = _resolve_spec(args.target_id, args.prefix_tokens, args.class_name, args.targets_path)
+        refuter = CERefuter(
+            model=None,
+            population_size=args.population_size,
+            generations_per_order=args.max_generations,
+            seed=args.seed,
+        )
+        res = refuter.refute(
+            spec,
+            node_schedule=args.node_schedule,
+            exclude_graph6=excl,
+            max_generations=args.max_generations,
+        )
+        out = {
+            "refuted": res.refuted,
+            "graph6": res.graph6,
+            "margin": res.margin if res.refuted else None,
+            "margin_50dp": res.audit_verdict.margin_50dp if res.audit_verdict else None,
+            "generations_used": res.generations_used,
+        }
+        print(json.dumps(out, indent=2))
+        return 0
+
+    if args.command == "prove":
+        spec, _ = _resolve_spec(args.target_id, args.prefix_tokens, args.class_name, args.targets_path)
+        prover = MCTSProver(model=None, seed=args.seed)
+        res = prover.prove(spec, simulations=args.simulations)
+        out = {
+            "proved": res.proved,
+            "tactics": res.tactics,
+            "simulations": res.simulations,
+        }
+        print(json.dumps(out, indent=2))
+        return 0
+
+    if args.command == "audit":
+        summary = verify_discoveries(args.discoveries_dir, args.verified_dir)
+        if args.export_latex:
+            vdir = args.verified_dir or str(Path(args.discoveries_dir) / "verified")
+            tex = export_latex_dossier(vdir, args.out_tex, args.figures_dir)
+            summary["tex_path"] = str(tex)
+        print(json.dumps(summary, indent=2))
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
