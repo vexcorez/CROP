@@ -290,7 +290,7 @@ export default function App() {
       <aside className="crop-sidebar">
         <div className="sidebar-top">
           <div className="brand-row">
-            <span className="brand-orb" />
+            <img src="/crop-logo.png" alt="CROP AI logo" className="brand-logo" />
             <span className="brand-name">CROP AI</span>
             <span className="brand-tag">20M</span>
           </div>
@@ -381,14 +381,14 @@ export default function App() {
                 <div className="hero-wrap">
                   <div className="hero-orb-wrap">
                     <GlassSurface
-                      width={96}
-                      height={96}
-                      borderRadius={48}
+                      width={108}
+                      height={108}
+                      borderRadius={54}
                       refraction={false}
                       backgroundOpacity={0.12}
                       className="hero-glass-ring"
                     >
-                      <div className="hero-orb" />
+                      <img src="/crop-logo.png" alt="CROP AI" className="hero-logo" />
                     </GlassSurface>
                   </div>
                   <div className="hero-eyebrow">Welcome to CROP AI</div>

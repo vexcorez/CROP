@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/assets/crop-logo.png" alt="CROP AI Logo" width="120" />
+</p>
+
 # CROP — Conjecture · Refute · Optimize · Prove
 
 **CROP** is an open-source, zero-hallucination neuro-symbolic AI engine for **graph theory discovery**. You can ask it mathematical questions in **plain English**, and it will search for a formal symbolic proof, hunt for a counterexample graph verified to **50 decimal places**, or generate sharp new conjectures—without ever making up fake math.

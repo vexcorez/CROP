@@ -74,12 +74,12 @@ body,
   padding: 4px 6px;
 }
 
-.brand-orb {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 30% 30%, #f5d0fe, #a78bfa 45%, #4c1d95 95%);
-  box-shadow: 0 0 14px rgba(167, 139, 250, 0.55);
+.brand-logo {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  flex-shrink: 0;
+  filter: drop-shadow(0 0 8px rgba(167, 139, 250, 0.55));
 }
 
 .brand-name {
@@ -315,14 +315,11 @@ body,
   margin-bottom: 18px;
 }
 
-.hero-orb {
-  width: 64px;
-  height: 64px;
-  border-radius: 50%;
-  background: radial-gradient(circle at 32% 28%, #ffffff 0%, #e9d5ff 28%, #a78bfa 58%, #4c1d95 95%);
-  box-shadow:
-    0 0 36px rgba(167, 139, 250, 0.65),
-    inset 0 -8px 16px rgba(46, 16, 101, 0.6);
+.hero-logo {
+  width: 78px;
+  height: 78px;
+  object-fit: contain;
+  filter: drop-shadow(0 0 22px rgba(167, 139, 250, 0.65));
 }
 
 .hero-eyebrow {

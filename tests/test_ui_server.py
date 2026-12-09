@@ -57,6 +57,11 @@ def test_index_and_status(ui_server: tuple[str, object]) -> None:
         status = json.loads(resp.read().decode("utf-8"))
         assert status["math_params"] == 19823255
 
+    with urllib.request.urlopen(f"{base_url}/crop-logo.png", timeout=10) as resp:
+        assert resp.status == 200
+        assert resp.headers.get("Content-Type", "").startswith("image/png")
+        assert resp.read().startswith(b"\x89PNG")
+
 
 def test_ask_prove_disprove_graph_and_conjecture(ui_server: tuple[str, object]) -> None:
     """Verify prove, disprove, graph rendering PNG, and conjecture generation endpoints."""
