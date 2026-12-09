@@ -1,0 +1,72 @@
+"""Unit tests for the zero-hallucination SymPy ProofEnv (src/kernel/tactics.py)."""
+
+from __future__ import annotations
+
+import json
+from collections import deque
+from pathlib import Path
+
+from src.dsl.ast_nodes import ConjectureSpec
+from src.dsl.tokenizer import parse_relation_prefix
+from src.kernel.tactics import ProofEnv
+
+TARGETS_PATH = Path(__file__).resolve().parents[1] / "data" / "open_conjectures" / "targets.json"
+
+
+def _load_targets() -> dict[str, ConjectureSpec]:
+    with TARGETS_PATH.open("r", encoding="utf-8") as f:
+        entries = json.load(f)["conjectures"]
+    return {
+        e["id"]: parse_relation_prefix(e["prefix_tokens"], graph_class=e["graph_class"])
+        for e in entries
+    }
+
+
+def test_prove_t01_to_t05_explicit_tactics() -> None:
+    """All 5 benchmark_true targets (T01-T05) close cleanly with explicit tactic sequences."""
+    targets = _load_targets()
+
+    proof_plans: dict[str, list[str]] = {
+        "T01_rayleigh_handshake": ["TAC_RAYLEIGH_LOW", "TAC_HANDSHAKE", "TAC_CLOSE_DOMAIN"],
+        "T02_wilf_delta": ["TAC_WILF_UP", "TAC_SPEC_DELTA_UP", "TAC_CLOSE_DOMAIN"],
+        "T03_clique_wilf": ["TAC_CLIQUE_CHI", "TAC_WILF_UP", "TAC_CLOSE_DOMAIN"],
+        "T04_energy_2m": ["TAC_MCCLELLAND", "TAC_SQUARE_POS", "TAC_TREE_LOWER", "TAC_CLOSE_DOMAIN"],
+        "T05_zagreb_lower": ["TAC_ZAGREB_CS", "TAC_TREE_LOWER", "TAC_CLOSE_DOMAIN"],
+    }
+
+    for tid, plan in proof_plans.items():
+        env = ProofEnv(targets[tid])
+        for tac in plan:
+            assert tac in env.legal_actions(), f"{tac} not legal on {tid} (goal={env.goal})"
+            res = env.step(tac)
+            assert res.valid, f"Step {tac} failed on {tid}: {res.message}"
+        assert env.done, f"{tid} did not close (remaining goal={env.goal})"
+
+
+def test_refuse_refutable_targets_r01_to_r03() -> None:
+    """ProofEnv refuses to close any of the benchmark_refutable targets (R01-R03)."""
+    targets = _load_targets()
+
+    for rid in ("R01_spec_sqrt_m", "R02_spec_avg_plus_half", "R03_hyperenergetic_gutman"):
+        env = ProofEnv(targets[rid])
+        # BFS over legal tactics up to depth 4 to confirm no tactic sequence can close it
+        visited = {str(env.goal)}
+        queue: deque[tuple[ProofEnv, int]] = deque([(env, 0)])
+        while queue:
+            cur_env, depth = queue.popleft()
+            assert not cur_env.done, f"Unsound closure on refutable target {rid}!"
+            assert "TAC_CLOSE_DOMAIN" not in cur_env.legal_actions()
+            if depth >= 4:
+                continue
+            for tac in cur_env.legal_actions():
+                if tac == "TAC_DIFF_EXPAND":
+                    continue
+                nxt = ProofEnv(targets[rid])
+                for h in cur_env.history:
+                    nxt.step(h)
+                res = nxt.step(tac)
+                assert not res.done, f"Unsound closure on {rid} via {nxt.history}"
+                key = str(nxt.goal)
+                if key not in visited:
+                    visited.add(key)
+                    queue.append((nxt, depth + 1))

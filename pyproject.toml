@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "crop-math-ai"
+version = "0.1.0"
+description = "Neuro-symbolic Conjecture-Refute-Optimize-Prove engine for spectral and extremal graph theory."
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26.0",
+    "scipy>=1.13.0",
+    "networkx>=3.3",
+    "sympy>=1.13.0",
+    "mpmath>=1.3.0",
+    "python-sat>=1.8.dev13",
+    "pyyaml>=6.0.1",
+    "torch>=2.4.0",
+    "tqdm>=4.66.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2.0",
+    "pytest-timeout>=2.3.1",
+    "ruff>=0.5.0",
+]
+conjectures = [
+    "txgraffiti>=0.4.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra -q"

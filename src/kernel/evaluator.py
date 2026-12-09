@@ -1,0 +1,469 @@
+"""Compiled AST evaluator, 50-digit mpmath audit gate, and 500-graph screening battery."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+import mpmath
+import networkx as nx
+import numpy as np
+
+from src.dsl.ast_nodes import ConjectureSpec, ExprNode
+from src.dsl.tokenizer import load_vocab
+from src.kernel.invariants_exact import TIER2_TOKENS, compute_tier2
+from src.kernel.invariants_fast import compute_tier1
+from src.kernel.predicates import check_predicate
+
+_DOMAIN_EPS = 1e-12
+
+
+class _DomainError(Exception):
+    """Internal signal for domain violations during AST evaluation."""
+
+
+@dataclass(frozen=True)
+class EvalResult:
+    """Result of evaluating a conjecture on a single graph."""
+
+    valid: bool
+    margin: float
+    lhs_val: float
+    rhs_val: float
+    is_counterexample: bool
+
+
+@dataclass(frozen=True)
+class AuditVerdict:
+    """Result of high-precision 50-digit mpmath counterexample verification."""
+
+    verified: bool
+    margin_50dp: str
+    graph6: str
+    reason: str = ""
+
+
+def _parse_const_float(val_str: str) -> float:
+    if "/" in val_str:
+        num, den = val_str.split("/", 1)
+        return float(int(num)) / float(int(den))
+    return float(int(val_str))
+
+
+def _parse_const_mpf(val_str: str) -> mpmath.mpf:
+    if "/" in val_str:
+        num, den = val_str.split("/", 1)
+        return mpmath.mpf(int(num)) / mpmath.mpf(int(den))
+    return mpmath.mpf(int(val_str))
+
+
+def _compile_float_expr(node: ExprNode, tokens_meta: dict) -> Callable[[dict[str, float]], float]:
+    tok = node.token
+    meta = tokens_meta[tok]
+    cat = meta["category"]
+
+    if cat == "constant":
+        cval = _parse_const_float(meta["value"])
+        return lambda _env, v=cval: v
+
+    if cat in {"inv_tier1", "inv_tier2"}:
+        return lambda env, k=tok: env[k]
+
+    if cat == "unary_op":
+        child_fn = _compile_float_expr(node.children[0], tokens_meta)
+        if tok == "SQRT":
+            def _sqrt(env: dict[str, float], fn=child_fn) -> float:
+                x = fn(env)
+                if x < -_DOMAIN_EPS:
+                    raise _DomainError("sqrt of negative number")
+                return math.sqrt(max(0.0, x))
+            return _sqrt
+        if tok == "POW2":
+            return lambda env, fn=child_fn: fn(env) ** 2
+        if tok == "LOG":
+            def _log(env: dict[str, float], fn=child_fn) -> float:
+                x = fn(env)
+                if x <= _DOMAIN_EPS:
+                    raise _DomainError("log of non-positive number")
+                return math.log(x)
+            return _log
+        if tok == "ABS":
+            return lambda env, fn=child_fn: abs(fn(env))
+        if tok == "NEG":
+            return lambda env, fn=child_fn: -fn(env)
+
+    if cat == "binary_op":
+        l_fn = _compile_float_expr(node.children[0], tokens_meta)
+        r_fn = _compile_float_expr(node.children[1], tokens_meta)
+        if tok == "ADD":
+            return lambda env, lf=l_fn, rf=r_fn: lf(env) + rf(env)
+        if tok == "SUB":
+            return lambda env, lf=l_fn, rf=r_fn: lf(env) - rf(env)
+        if tok == "MUL":
+            return lambda env, lf=l_fn, rf=r_fn: lf(env) * rf(env)
+        if tok == "DIV":
+            def _div(env: dict[str, float], lf=l_fn, rf=r_fn) -> float:
+                denom = rf(env)
+                if abs(denom) < _DOMAIN_EPS:
+                    raise _DomainError("division by zero")
+                return lf(env) / denom
+            return _div
+        if tok == "MIN":
+            return lambda env, lf=l_fn, rf=r_fn: min(lf(env), rf(env))
+        if tok == "MAX":
+            return lambda env, lf=l_fn, rf=r_fn: max(lf(env), rf(env))
+
+    raise ValueError(f"Unsupported AST token in evaluator: {tok!r}")
+
+
+def _collect_tier2_tokens(node: ExprNode) -> set[str]:
+    out: set[str] = set()
+    if node.token in TIER2_TOKENS:
+        out.add(node.token)
+    for c in node.children:
+        out.update(_collect_tier2_tokens(c))
+    return out
+
+
+class CompiledConjecture:
+    """Pre-compiled conjecture evaluator for fast repeated graph evaluation."""
+
+    def __init__(self, spec: ConjectureSpec) -> None:
+        self.spec = spec
+        tokens_meta = load_vocab()["tokens"]
+        self._lhs_fn = _compile_float_expr(spec.lhs, tokens_meta)
+        self._rhs_fn = _compile_float_expr(spec.rhs, tokens_meta)
+        self._tier2_tokens = sorted(
+            _collect_tier2_tokens(spec.lhs) | _collect_tier2_tokens(spec.rhs)
+        )
+
+    def evaluate(self, G: nx.Graph, eps: float = 1e-7) -> EvalResult:
+        """Evaluate this compiled conjecture on a single graph."""
+        if not check_predicate(G, self.spec.graph_class):
+            return EvalResult(
+                valid=False,
+                margin=float("nan"),
+                lhs_val=float("nan"),
+                rhs_val=float("nan"),
+                is_counterexample=False,
+            )
+
+        env: dict[str, float] = compute_tier1(G)
+        if self._tier2_tokens:
+            t2_vals = compute_tier2(G, tokens=self._tier2_tokens)
+            for k, v in t2_vals.items():
+                if v is None:
+                    return EvalResult(
+                        valid=False,
+                        margin=float("nan"),
+                        lhs_val=float("nan"),
+                        rhs_val=float("nan"),
+                        is_counterexample=False,
+                    )
+                env[k] = float(v)
+
+        try:
+            lhs_val = self._lhs_fn(env)
+            rhs_val = self._rhs_fn(env)
+        except (_DomainError, ZeroDivisionError, ValueError, OverflowError):
+            return EvalResult(
+                valid=False,
+                margin=float("nan"),
+                lhs_val=float("nan"),
+                rhs_val=float("nan"),
+                is_counterexample=False,
+            )
+
+        if not (math.isfinite(lhs_val) and math.isfinite(rhs_val)):
+            return EvalResult(
+                valid=False,
+                margin=float("nan"),
+                lhs_val=float("nan"),
+                rhs_val=float("nan"),
+                is_counterexample=False,
+            )
+
+        if self.spec.relation in {"LEQ", "LT"}:
+            margin = lhs_val - rhs_val
+        elif self.spec.relation == "EQ":
+            margin = abs(lhs_val - rhs_val)
+        else:
+            raise ValueError(f"Unsupported relation: {self.spec.relation!r}")
+
+        is_ce = bool(margin > eps)
+        return EvalResult(
+            valid=True,
+            margin=margin,
+            lhs_val=lhs_val,
+            rhs_val=rhs_val,
+            is_counterexample=is_ce,
+        )
+
+
+def evaluate_graph(spec: ConjectureSpec, G: nx.Graph, eps: float = 1e-7) -> EvalResult:
+    """Evaluate a conjecture on a single graph."""
+    return CompiledConjecture(spec).evaluate(G, eps=eps)
+
+
+def evaluate_batch(
+    spec: ConjectureSpec,
+    graphs: Sequence[nx.Graph],
+    eps: float = 1e-7,
+) -> list[EvalResult]:
+    """Evaluate a conjecture across a batch of graphs."""
+    compiled = CompiledConjecture(spec)
+    return [compiled.evaluate(G, eps=eps) for G in graphs]
+
+
+def _compute_invariants_50dp(G: nx.Graph, needed_t2: Sequence[str]) -> dict[str, mpmath.mpf] | None:
+    """Compute graph invariants at 50 decimal digits of precision using mpmath."""
+    mpmath.mp.dps = 50
+    n = G.number_of_nodes()
+    nodes = list(G.nodes())
+    idx = {u: i for i, u in enumerate(nodes)}
+
+    A_np = np.zeros((n, n), dtype=int)
+    for u, v in G.edges():
+        iu, iv = idx[u], idx[v]
+        A_np[iu, iv] = 1
+        A_np[iv, iu] = 1
+
+    deg = A_np.sum(axis=1)
+    m = int(deg.sum() // 2)
+
+    A_mp = mpmath.matrix(n, n)
+    L_mp = mpmath.matrix(n, n)
+    for i in range(n):
+        L_mp[i, i] = mpmath.mpf(int(deg[i]))
+        for j in range(n):
+            if A_np[i, j]:
+                A_mp[i, j] = mpmath.mpf(1)
+                L_mp[i, j] = mpmath.mpf(-1)
+
+    adj_eigs, _ = mpmath.eigsy(A_mp)
+    lap_eigs, _ = mpmath.eigsy(L_mp)
+
+    lam_1 = adj_eigs[n - 1]
+    lam_2 = adj_eigs[n - 2]
+    lam_n = adj_eigs[0]
+    mu_2 = lap_eigs[1]
+    mu_n = lap_eigs[n - 1]
+    energy = sum(abs(ev) for ev in adj_eigs)
+    spec_gap = lam_1 - lam_2
+
+    # Exact shortest-path distances
+    dist_dict = dict(nx.all_pairs_shortest_path_length(G))
+    eccs = [max(dist_dict[u].values()) for u in nodes]
+    diam = mpmath.mpf(max(eccs))
+    rad = mpmath.mpf(min(eccs))
+    wiener = mpmath.mpf(sum(sum(d.values()) for d in dist_dict.values())) / mpmath.mpf(2)
+
+    randic = mpmath.mpf(0)
+    harmonic = mpmath.mpf(0)
+    for u, v in G.edges():
+        du = mpmath.mpf(int(deg[idx[u]]))
+        dv = mpmath.mpf(int(deg[idx[v]]))
+        randic += mpmath.mpf(1) / mpmath.sqrt(du * dv)
+        harmonic += mpmath.mpf(2) / (du + dv)
+
+    zagreb_1 = mpmath.mpf(int(np.dot(deg, deg)))
+    matching = mpmath.mpf(len(nx.max_weight_matching(G, maxcardinality=True)))
+    triangles = mpmath.mpf(sum(nx.triangles(G).values()) // 3)
+
+    env: dict[str, mpmath.mpf] = {
+        "N": mpmath.mpf(n),
+        "M": mpmath.mpf(m),
+        "D_MAX": mpmath.mpf(int(deg.max())),
+        "D_MIN": mpmath.mpf(int(deg.min())),
+        "D_AVG": mpmath.mpf(2 * m) / mpmath.mpf(n),
+        "LAM_1": lam_1,
+        "LAM_2": lam_2,
+        "LAM_N": lam_n,
+        "MU_2": mu_2,
+        "MU_N": mu_n,
+        "ENERGY": energy,
+        "SPEC_GAP": spec_gap,
+        "DIAM": diam,
+        "RAD": rad,
+        "WIENER": wiener,
+        "RANDIC": randic,
+        "HARMONIC": harmonic,
+        "ZAGREB_1": zagreb_1,
+        "MATCHING": matching,
+        "TRIANGLES": triangles,
+    }
+
+    if needed_t2:
+        t2_vals = compute_tier2(G, tokens=needed_t2, timeout_sec=5.0)
+        for k, v in t2_vals.items():
+            if v is None:
+                return None
+            env[k] = mpmath.mpf(v)
+
+    return env
+
+
+def _eval_mpmath_expr(node: ExprNode, env: dict[str, mpmath.mpf], tokens_meta: dict) -> mpmath.mpf:
+    tok = node.token
+    meta = tokens_meta[tok]
+    cat = meta["category"]
+
+    if cat == "constant":
+        return _parse_const_mpf(meta["value"])
+    if cat in {"inv_tier1", "inv_tier2"}:
+        return env[tok]
+    if cat == "unary_op":
+        x = _eval_mpmath_expr(node.children[0], env, tokens_meta)
+        if tok == "SQRT":
+            if x < mpmath.mpf("-1e-40"):
+                raise _DomainError("sqrt of negative value at 50dp")
+            return mpmath.sqrt(max(mpmath.mpf(0), x))
+        if tok == "POW2":
+            return x * x
+        if tok == "LOG":
+            if x <= mpmath.mpf("1e-40"):
+                raise _DomainError("log of non-positive value at 50dp")
+            return mpmath.log(x)
+        if tok == "ABS":
+            return abs(x)
+        if tok == "NEG":
+            return -x
+    if cat == "binary_op":
+        a = _eval_mpmath_expr(node.children[0], env, tokens_meta)
+        b = _eval_mpmath_expr(node.children[1], env, tokens_meta)
+        if tok == "ADD":
+            return a + b
+        if tok == "SUB":
+            return a - b
+        if tok == "MUL":
+            return a * b
+        if tok == "DIV":
+            if abs(b) < mpmath.mpf("1e-40"):
+                raise _DomainError("division by zero at 50dp")
+            return a / b
+        if tok == "MIN":
+            return min(a, b)
+        if tok == "MAX":
+            return max(a, b)
+    raise ValueError(f"Unsupported AST token: {tok!r}")
+
+
+def audit_counterexample(
+    spec: ConjectureSpec,
+    G: nx.Graph,
+    eps: float = 1e-9,
+) -> AuditVerdict:
+    """Re-verify a candidate counterexample at 50 decimal digits of mpmath precision."""
+    g6_str = nx.to_graph6_bytes(G, header=False).decode("ascii").strip()
+
+    if not check_predicate(G, spec.graph_class):
+        return AuditVerdict(
+            verified=False,
+            margin_50dp="NaN",
+            graph6=g6_str,
+            reason=f"Graph fails predicate {spec.graph_class}",
+        )
+
+    needed_t2 = sorted(_collect_tier2_tokens(spec.lhs) | _collect_tier2_tokens(spec.rhs))
+    mpmath.mp.dps = 50
+    env = _compute_invariants_50dp(G, needed_t2)
+    if env is None:
+        return AuditVerdict(
+            verified=False,
+            margin_50dp="NaN",
+            graph6=g6_str,
+            reason="Tier-2 exact invariant solver returned None (n > 28 or timeout)",
+        )
+
+    tokens_meta = load_vocab()["tokens"]
+    try:
+        lhs_mp = _eval_mpmath_expr(spec.lhs, env, tokens_meta)
+        rhs_mp = _eval_mpmath_expr(spec.rhs, env, tokens_meta)
+    except _DomainError as exc:
+        return AuditVerdict(
+            verified=False,
+            margin_50dp="NaN",
+            graph6=g6_str,
+            reason=f"Domain error: {exc}",
+        )
+
+    if spec.relation in {"LEQ", "LT"}:
+        margin_mp = lhs_mp - rhs_mp
+    elif spec.relation == "EQ":
+        margin_mp = abs(lhs_mp - rhs_mp)
+    else:
+        return AuditVerdict(
+            verified=False,
+            margin_50dp="NaN",
+            graph6=g6_str,
+            reason=f"Unsupported relation {spec.relation}",
+        )
+
+    verified = bool(margin_mp > mpmath.mpf(str(eps)))
+    return AuditVerdict(
+        verified=verified,
+        margin_50dp=mpmath.nstr(margin_mp, 50),
+        graph6=g6_str,
+        reason="" if verified else "Violation margin <= threshold at 50dp",
+    )
+
+
+def build_screening_battery(seed: int = 42, target_size: int = 500) -> list[nx.Graph]:
+    """Build a deterministic 500-graph canonical screening battery (n in [3, 24])."""
+    rng = np.random.default_rng(seed)
+    graphs: list[nx.Graph] = []
+    seen_g6: set[bytes] = set()
+
+    def _add(g: nx.Graph) -> None:
+        if len(graphs) >= target_size:
+            return
+        if g.number_of_nodes() < 3 or g.number_of_nodes() > 24 or not nx.is_connected(g):
+            return
+        g6 = nx.to_graph6_bytes(g, header=False).strip()
+        if g6 not in seen_g6:
+            seen_g6.add(g6)
+            graphs.append(g)
+
+    # Paths, cycles, stars, complete, wheels
+    for n in range(3, 25):
+        _add(nx.path_graph(n))
+        _add(nx.cycle_graph(n))
+        _add(nx.star_graph(n - 1))
+        _add(nx.complete_graph(n))
+        if n >= 4:
+            _add(nx.wheel_graph(n))
+
+    # Complete bipartite graphs K_{a, b}
+    for a in range(2, 13):
+        for b in range(a, 25 - a):
+            _add(nx.complete_bipartite_graph(a, b))
+
+    # Named canonical graphs (n <= 24)
+    for named in (
+        nx.petersen_graph(),
+        nx.dodecahedral_graph(),
+        nx.icosahedral_graph(),
+        nx.octahedral_graph(),
+        nx.tetrahedral_graph(),
+        nx.cubical_graph(),
+        nx.moebius_kantor_graph(),
+        nx.pappus_graph(),
+        nx.desargues_graph(),
+        nx.heawood_graph(),
+    ):
+        _add(named)
+
+    # Random trees (n in [4, 24])
+    for n in range(4, 25):
+        for _ in range(4):
+            _add(nx.random_labeled_tree(n, seed=int(rng.integers(0, 2**31 - 1))))
+
+    # Connected Erdos-Renyi graphs across densities
+    while len(graphs) < target_size:
+        n = int(rng.integers(4, 25))
+        p = float(rng.uniform(0.15, 0.85))
+        g = nx.erdos_renyi_graph(n, p, seed=int(rng.integers(0, 2**31 - 1)))
+        _add(g)
+
+    return graphs

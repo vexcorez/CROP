@@ -1,0 +1,76 @@
+{
+  "version": "1.0.0",
+  "conjectures": [
+    {
+      "id": "T01_rayleigh_handshake",
+      "group": "benchmark_true",
+      "description": "Spectral radius is at least average degree: lambda_1 >= 2m/n",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "DIV", "MUL", "C_2", "M", "N", "LAM_1"]
+    },
+    {
+      "id": "T02_wilf_delta",
+      "group": "benchmark_true",
+      "description": "Chromatic number bounded by max degree plus 1 via Wilf + Perron: chi <= Delta + 1",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "CHI", "ADD", "D_MAX", "C_1"]
+    },
+    {
+      "id": "T03_clique_wilf",
+      "group": "benchmark_true",
+      "description": "Clique number bounded by spectral radius plus 1: omega <= lambda_1 + 1",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "OMEGA", "ADD", "LAM_1", "C_1"]
+    },
+    {
+      "id": "T04_energy_2m",
+      "group": "benchmark_true",
+      "description": "Graph energy is bounded by 2m on connected graphs: E(G) <= 2m",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "ENERGY", "MUL", "C_2", "M"]
+    },
+    {
+      "id": "T05_zagreb_lower",
+      "group": "benchmark_true",
+      "description": "First Zagreb index lower bound via Cauchy-Schwarz and connectivity: M_1 >= 4(n-1)^2 / n",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "DIV", "MUL", "C_4", "POW2", "SUB", "N", "C_1", "N", "ZAGREB_1"]
+    },
+    {
+      "id": "R01_spec_sqrt_m",
+      "group": "benchmark_refutable",
+      "description": "False easy test: lambda_1 <= sqrt(m) (broken by K_4 where 3 > sqrt(6))",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "LAM_1", "SQRT", "M"]
+    },
+    {
+      "id": "R02_spec_avg_plus_half",
+      "group": "benchmark_refutable",
+      "description": "False star test: lambda_1 <= d_avg + 1/2 (broken by K_{1,5})",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "LAM_1", "ADD", "D_AVG", "C_HALF"]
+    },
+    {
+      "id": "R03_hyperenergetic_gutman",
+      "group": "benchmark_refutable",
+      "description": "Classic non-trivial refutation test: E(G) <= 2n - 2 (true for all n <= 7; first fails at n = 8)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "ENERGY", "SUB", "MUL", "C_2", "N", "C_2"]
+    },
+    {
+      "id": "F01_txgraffiti_cubic_zf_alpha",
+      "group": "frontier_targets",
+      "description": "TxGraffiti conjecture (Davila-Henning): Z(G) <= alpha(G) + 1 for connected cubic G != K_4 (verify latest literature status before claiming novelty)",
+      "graph_class": "CLASS_CUBIC",
+      "exclude_graph6": ["C~"],
+      "prefix_tokens": ["LEQ", "ZERO_FORCE", "ADD", "ALPHA", "C_1"]
+    },
+    {
+      "id": "F02_harmonic_randic_spectral",
+      "group": "frontier_targets",
+      "description": "Exploratory spectral-topological test: H(G) <= R(G) + 1/2 on connected graphs (screen for sharp bounds or counterexamples)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "HARMONIC", "ADD", "RANDIC", "C_HALF"]
+    }
+  ]
+}
