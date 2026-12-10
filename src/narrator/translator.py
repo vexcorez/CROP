@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from fractions import Fraction
 from typing import Any
 
 import sympy
@@ -200,8 +201,10 @@ def _normalize_math_phrase(raw: str) -> str:
     s = re.sub(r"\bdelta\b", " D_MIN ", s)
     s = s.lower()
 
-    # Strip conversational framing and sentence punctuation
-    s = re.sub(r"[?!.]", " ", s)
+    # Strip conversational framing and sentence punctuation (preserve decimal points)
+    s = re.sub(r"[?!]", " ", s)
+    s = re.sub(r"\.(?!\d)", " ", s)
+    s = re.sub(r"(?<!\d)\.(\d+)", r"0.\1", s)
     for phrase in (
         "prove or disprove that",
         "prove or disprove",
@@ -261,6 +264,8 @@ def _normalize_math_phrase(raw: str) -> str:
     s = s.replace("one quarter", " (1 / 4) ")
     s = s.replace("two thirds", " (2 / 3) ")
     s = s.replace("three halves", " (3 / 2) ")
+    s = re.sub(r"\bhalf of\b", " (1 / 2) * ", s)
+    s = re.sub(r"\btwice\b", " 2 * ", s)
     s = s.replace("divided by", " / ")
     s = s.replace("multiplied by", " * ")
     s = re.sub(r"\bplus\b", " + ", s)
@@ -296,7 +301,7 @@ def _normalize_math_phrase(raw: str) -> str:
     return " ".join(s.split())
 
 
-_EXPR_TOKEN_RE = re.compile(r"\^2|\^|[A-Z][A-Z0-9_]*|\d+|[+\-*/(),|]")
+_EXPR_TOKEN_RE = re.compile(r"\^2|\^|[A-Z][A-Z0-9_]*|\d+(?:\.\d+)?|[+\-*/(),|]")
 
 
 def _const_node(num: int, den: int = 1) -> ExprNode:
@@ -427,6 +432,10 @@ class _ExprParser:
         if tok.isdigit():
             self.consume()
             return _const_node(int(tok))
+        if re.fullmatch(r"\d+\.\d+", tok):
+            self.consume()
+            frac = Fraction(tok)
+            return _const_node(frac.numerator, frac.denominator)
         if tok in self.valid_invs:
             self.consume()
             return ExprNode(tok)

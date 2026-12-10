@@ -195,3 +195,26 @@ def test_cli_ask_smoke(capsys) -> None:
     out = json.loads(capsys.readouterr().out)
     assert out["status"] == "disproved"
     assert out["translator_source"] == "deterministic"
+
+
+def test_decimal_literals_and_multipliers() -> None:
+    """Decimal numbers (1.5, 1.4) and phrasing like twice/half-of parse into exact DSL."""
+    spec_15 = deterministic_english_to_spec("For any tree, is the diameter at most 1.5 times the radius?")
+    expected_15 = parse_relation_prefix(["LEQ", "DIAM", "MUL", "C_THREEHALVES", "RAD"], graph_class="CLASS_TREE")
+    assert ast_hash(spec_15) == ast_hash(expected_15)
+
+    res = NarratorBrain().solve_english_question(
+        "For any tree, is the diameter at most 1.5 times the radius?",
+        simulations=32,
+        max_generations=5,
+    )
+    assert res["status"] == "disproved"
+
+    spec_14 = deterministic_english_to_spec("Is the graph energy at most 1.4 times the number of vertices?")
+    assert spec_14.relation == "LEQ"
+    assert spec_14.lhs.token == "ENERGY"
+
+    spec_twice = deterministic_english_to_spec("Is the largest Laplacian eigenvalue at most twice the average degree?")
+    expected_twice = parse_relation_prefix(["LEQ", "MU_N", "MUL", "C_2", "D_AVG"], graph_class="CLASS_CONN")
+    assert ast_hash(spec_twice) == ast_hash(expected_twice)
+
