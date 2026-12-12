@@ -312,36 +312,36 @@ class ChatBrain:
             )
         elif any(w in low for w in ("help", "what can you do", "commands", "how to use", "examples")):
             msg = (
-                "I'm CROP AI — a modular neuro-symbolic math engine.\n\n"
-                "You can ask me to:\n"
-                "• Prove or disprove graph theory claims (e.g. `For any connected graph, is the average degree at most the largest eigenvalue?`)\n"
-                "• Solve High School & College Algebra, Calculus, Linear Algebra, and Number Theory (e.g. `derivative of x^3 * sin(x)`, `eigenvalues of [[2,1],[1,2]]`)\n"
-                "• Prove/refute real inequalities to 50 decimal places (e.g. `For all real x > 0, is x + 1/x >= 2?`)\n"
-                "• Explain any math concept (`What is Mantel's theorem?` or `Explain Cauchy-Schwarz`)\n"
-                "• Invent new conjectures (`/conjecture`)"
+                "I'm CROP AI — a math and reasoning assistant backed by exact symbolic verification.\n\n"
+                "Here are a few things you can ask me:\n"
+                "• Plot any function interactively (e.g. `plot sin(x) * exp(-x/5) from 0 to 12`)\n"
+                "• Solve equations, derivatives, integrals, limits, and matrices (e.g. `integral of sin(x) from 0 to pi`)\n"
+                "• Prove or disprove graph-theory statements with 50-digit verification\n"
+                "• Prove or disprove real inequalities (e.g. `For all real x > 0, is x + 1/x >= 2?`)\n"
+                "• Explain mathematical theorems (`What is Mantel's theorem?`)"
             )
         else:
             greet = neural_draft if (neural_draft and "crop" in neural_draft.lower()) else (
-                "Hello! I'm CROP AI — ask me a math problem in plain English, test a graph conjecture, or ask me to explain a theorem."
+                "Hello! I'm CROP AI — ask me any math question, plot a function, or test a theorem."
             )
             msg = (
                 f"{greet}\n\n"
                 "Try asking:\n"
-                "• `Is the spectral radius at most the square root of the number of edges?`\n"
+                "• `plot sin(x), cos(x) from -pi to pi`\n"
                 "• `integral of sin(x) from 0 to pi`\n"
-                "• `What is Perron-Frobenius?`"
+                "• `Is the spectral radius at most the square root of the number of edges?`"
             )
 
         return {
             "status": "chat",
             "domain": "conversation",
             "translator_source": mode,
-            "latex": r"\text{CROP Modular Multi-Brain Engine}",
-            "spec_summary": "Conversational Assistant (Zero Math Fabrication)",
+            "latex": "",
+            "spec_summary": "Conversation",
             "explanation": msg,
             "thought_steps": [
-                "Controller classified intent as conversational",
-                f"Generated reply via {mode} without making unverified math claims",
+                "Identified conversational message",
+                "Answered directly without fabricating math results",
             ],
         }
 
@@ -354,15 +354,15 @@ class ChatBrain:
                 "status": "out_of_scope",
                 "domain": "knowledge",
                 "translator_source": mode,
-                "latex": r"\text{Topic outside verified concept encyclopedia}",
-                "spec_summary": "Concept not yet in verified encyclopedia",
+                "latex": "",
+                "spec_summary": "Topic not covered yet",
                 "explanation": (
-                    "I don't have a verified entry for that exact topic yet, and I never fabricate mathematical definitions. "
+                    "I don't have a verified explanation for that exact topic yet, and I never make up definitions. "
                     "Try asking about spectral radius, Mantel's theorem, graph energy, derivatives, integrals, eigenvalues, Cauchy-Schwarz, or AM-GM."
                 ),
                 "thought_steps": [
-                    "Controller classified intent as concept lookup",
-                    "Checked verified concept encyclopedia (no verified match — refused rather than guessing)",
+                    "Searched concept encyclopedia",
+                    "No verified match found",
                 ],
             }
 
@@ -395,22 +395,21 @@ class ChatBrain:
         """Add friendly conversational framing around an Immutable Kernel Receipt without altering math."""
         wrapped = dict(receipt)
         st = wrapped.get("status", "result")
-        domain = wrapped.get("domain", "graph_theory")
 
         if tone_hint == "simple":
             intro = {
-                "proved": "Good news — this statement is **100% TRUE**, verified step by step!",
-                "disproved": "Heads up — this claim is **FALSE**! CROP found an exact verified counterexample below.",
-                "solved": "Here is the exact verified solution:",
-                "unbroken": "CROP tested this thoroughly and found no counterexample (it remains unbroken).",
-            }.get(st, "Here is the verified mathematical result:")
+                "proved": "Yes — this statement is **100% true**, verified step by step.",
+                "disproved": "No — this claim is **false**. Here is an exact verified counterexample:",
+                "solved": "Here is the step-by-step verified solution:",
+                "unbroken": "Tested across graphs and bounds with no counterexample found.",
+            }.get(st, "Here is the verified result:")
         else:
             intro = {
-                "proved": "Verified **PROVED TRUE** by CROP's deterministic kernel.",
-                "disproved": "Verified **DISPROVED (FALSE)** with an exact checked counterexample.",
-                "solved": f"Solved deterministically in the `{domain}` kernel.",
-                "unbroken": "Checked exhaustively on the battery + search budget without counterexamples.",
-            }.get(st, "Verified mathematical receipt:")
+                "proved": "Verified **true** step by step.",
+                "disproved": "Verified **false** with an exact checked counterexample.",
+                "solved": "Here is the exact verified solution:",
+                "unbroken": "Tested thoroughly with no counterexample found.",
+            }.get(st, "Here is the verified result:")
 
         orig_expl = str(wrapped.get("explanation", "")).strip()
         wrapped["explanation"] = f"{intro}\n\n{orig_expl}" if orig_expl else intro

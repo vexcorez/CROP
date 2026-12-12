@@ -95,6 +95,20 @@ def test_ask_prove_disprove_graph_and_conjecture(ui_server: tuple[str, object]) 
     g6 = str(disproved["graph6"])
     assert g6
     assert float(disproved["margin_50dp"]) > 1e-9
+    disproved_types = {w["type"] for w in disproved.get("widgets", [])}
+    assert {"network_graph", "spectrum_chart"}.issubset(disproved_types)
+
+    plot_res = _post_json(
+        f"{base_url}/api/ask",
+        {
+            "question": "plot sin(x) from -3 to 3",
+            "model": "crop-20m",
+            "effort": "Low",
+        },
+    )
+    assert plot_res["status"] == "solved"
+    assert plot_res["domain"] == "plotting"
+    assert plot_res["widgets"][0]["type"] == "function_plot"
 
     encoded_g6 = urllib.parse.quote(g6, safe="")
     with urllib.request.urlopen(f"{base_url}/api/graph.png?g6={encoded_g6}", timeout=10) as resp:

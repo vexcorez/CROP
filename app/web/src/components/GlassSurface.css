@@ -37,19 +37,19 @@
       inset,
     0 0 10px 4px light-dark(color-mix(in oklch, black, transparent 90%), color-mix(in oklch, white, transparent 85%))
       inset,
-    0px 4px 16px rgba(17, 17, 26, 0.05),
-    0px 8px 24px rgba(17, 17, 26, 0.05),
-    0px 16px 56px rgba(17, 17, 26, 0.05),
-    0px 4px 16px rgba(17, 17, 26, 0.05) inset,
-    0px 8px 24px rgba(17, 17, 26, 0.05) inset,
-    0px 16px 56px rgba(17, 17, 26, 0.05) inset;
+    0px 4px 16px rgba(0, 0, 0, 0.08),
+    0px 8px 24px rgba(0, 0, 0, 0.08),
+    0px 16px 56px rgba(0, 0, 0, 0.08),
+    0px 4px 16px rgba(0, 0, 0, 0.08) inset,
+    0px 8px 24px rgba(0, 0, 0, 0.08) inset,
+    0px 16px 56px rgba(0, 0, 0, 0.08) inset;
 }
 
 .glass-surface--webgl {
   box-shadow:
-    0px 4px 16px rgba(17, 17, 26, 0.05),
-    0px 8px 24px rgba(17, 17, 26, 0.05),
-    0px 16px 56px rgba(17, 17, 26, 0.05);
+    0px 4px 16px rgba(0, 0, 0, 0.08),
+    0px 8px 24px rgba(0, 0, 0, 0.08),
+    0px 16px 56px rgba(0, 0, 0, 0.08);
 }
 
 .glass-surface__canvas,
@@ -74,9 +74,9 @@
       inset,
     0 0 10px 4px light-dark(color-mix(in oklch, black, transparent 90%), color-mix(in oklch, white, transparent 85%))
       inset,
-    0px 4px 16px rgba(17, 17, 26, 0.05) inset,
-    0px 8px 24px rgba(17, 17, 26, 0.05) inset,
-    0px 16px 56px rgba(17, 17, 26, 0.05) inset;
+    0px 4px 16px rgba(0, 0, 0, 0.08) inset,
+    0px 8px 24px rgba(0, 0, 0, 0.08) inset,
+    0px 16px 56px rgba(0, 0, 0, 0.08) inset;
 }
 
 .glass-surface--fallback {
@@ -93,9 +93,9 @@
       inset,
     0 0 12px 3px light-dark(color-mix(in oklch, white, transparent 72%), color-mix(in oklch, white, transparent 90%))
       inset,
-    0px 4px 16px rgba(17, 17, 26, 0.06),
-    0px 8px 24px rgba(17, 17, 26, 0.06),
-    0px 16px 56px rgba(17, 17, 26, 0.06);
+    0px 4px 16px rgba(0, 0, 0, 0.08),
+    0px 8px 24px rgba(0, 0, 0, 0.08),
+    0px 16px 56px rgba(0, 0, 0, 0.08);
 }
 
 .glass-surface__sheen,
@@ -168,6 +168,6 @@
 }
 
 .glass-surface:focus-visible {
-  outline: 2px solid light-dark(#007aff, #0a84ff);
+  outline: 2px solid #d4d7dc;
   outline-offset: 2px;
 }

@@ -7,6 +7,8 @@ from collections.abc import Callable
 from fractions import Fraction
 from typing import Any
 
+import networkx as nx
+import numpy as np
 import sympy
 import torch
 
@@ -133,31 +135,42 @@ _RELATION_PATTERNS: tuple[tuple[str, str, bool], ...] = (
     (r"=", "EQ", False),
 )
 
+_HUMAN_CLASS_NAME: dict[str, str] = {
+    "CLASS_CONN": "connected graphs",
+    "CLASS_TREE": "trees",
+    "CLASS_BIP": "bipartite graphs",
+    "CLASS_REG": "regular graphs",
+    "CLASS_CUBIC": "cubic (3-regular) graphs",
+    "CLASS_TRIFREE": "triangle-free graphs",
+    "CLASS_CLAWFREE": "claw-free graphs",
+    "CLASS_PLANAR": "planar graphs",
+}
+
 _HUMAN_INV_NAME: dict[str, str] = {
     "N": "number of vertices (n)",
     "M": "number of edges (m)",
-    "D_MAX": "maximum degree (Delta)",
-    "D_MIN": "minimum degree (delta)",
+    "D_MAX": "maximum degree (Δ)",
+    "D_MIN": "minimum degree (δ)",
     "D_AVG": "average degree (2m/n)",
-    "LAM_1": "spectral radius (lambda_1)",
-    "LAM_2": "second adjacency eigenvalue (lambda_2)",
-    "LAM_N": "smallest adjacency eigenvalue (lambda_n)",
-    "MU_2": "algebraic connectivity (mu_2)",
-    "MU_N": "largest Laplacian eigenvalue (mu_n)",
+    "LAM_1": "spectral radius (λ₁)",
+    "LAM_2": "second adjacency eigenvalue (λ₂)",
+    "LAM_N": "smallest adjacency eigenvalue (λₙ)",
+    "MU_2": "algebraic connectivity (μ₂)",
+    "MU_N": "largest Laplacian eigenvalue (μₙ)",
     "ENERGY": "graph energy E(G)",
-    "SPEC_GAP": "spectral gap (lambda_1 - lambda_2)",
+    "SPEC_GAP": "spectral gap (λ₁ - λ₂)",
     "DIAM": "diameter D(G)",
     "RAD": "radius r(G)",
     "WIENER": "Wiener index W(G)",
-    "RANDIC": "Randic index R(G)",
+    "RANDIC": "Randić index R(G)",
     "HARMONIC": "Harmonic index H(G)",
-    "ZAGREB_1": "first Zagreb index M_1(G)",
-    "MATCHING": "matching number nu(G)",
+    "ZAGREB_1": "first Zagreb index M₁(G)",
+    "MATCHING": "matching number ν(G)",
     "TRIANGLES": "triangle count T(G)",
-    "ALPHA": "independence number alpha(G)",
-    "OMEGA": "clique number omega(G)",
-    "CHI": "chromatic number chi(G)",
-    "DOM": "domination number gamma(G)",
+    "ALPHA": "independence number α(G)",
+    "OMEGA": "clique number ω(G)",
+    "CHI": "chromatic number χ(G)",
+    "DOM": "domination number γ(G)",
     "ZERO_FORCE": "zero forcing number Z(G)",
 }
 
@@ -597,20 +610,45 @@ class NarratorBrain:
             f"LaTeX: {to_latex(spec)} | Prefix ({rel_words}): {' '.join(prefix)}"
         )
 
-    def explain_proof(self, spec: ConjectureSpec, proof_res: ProofResult) -> str:
-        """Turn a verified ProofEnv tactic sequence into a step-by-step plain-English proof."""
+    def build_proof_steps(self, spec: ConjectureSpec, proof_res: ProofResult) -> list[dict[str, Any]]:
+        """Build structured step-by-step proof data with clean LaTeX expressions."""
         if not proof_res.proved:
-            return "No formal proof was found within the search budget."
+            return []
         env = ProofEnv(spec)
-        lines = [
-            f"PROVED TRUE for {spec.graph_class}.",
-            f"We want to show the non-negative gap D_0 = {sympy.srepr(env.goal)} -> ({env.goal}) >= 0:",
+        steps: list[dict[str, Any]] = [
+            {
+                "step": 0,
+                "title": "Rewrite inequality as a non-negative gap",
+                "goal_latex": rf"{sympy.latex(env.goal)} \ge 0",
+            }
         ]
         for i, tac in enumerate(proof_res.tactics, start=1):
             desc = _HUMAN_TACTIC_NAME.get(tac, tac)
             res = env.step(tac)
-            lines.append(f"  Step {i} [{desc}]: remaining gap becomes ({res.goal}) >= 0.")
-        lines.append("Every step passed exact symbolic monotonicity checks. QED.")
+            steps.append(
+                {
+                    "step": i,
+                    "title": desc,
+                    "goal_latex": rf"{sympy.latex(res.goal)} \ge 0",
+                }
+            )
+        return steps
+
+    def explain_proof(self, spec: ConjectureSpec, proof_res: ProofResult) -> str:
+        """Turn a verified ProofEnv tactic sequence into a step-by-step plain-English proof."""
+        if not proof_res.proved:
+            return "No formal proof was found within the search budget."
+        cls_label = _HUMAN_CLASS_NAME.get(spec.graph_class, "connected graphs")
+        env = ProofEnv(spec)
+        lines = [
+            f"Proved true for all {cls_label}.",
+            f"Starting from the non-negative gap ${sympy.latex(env.goal)} \\ge 0$:",
+        ]
+        for i, tac in enumerate(proof_res.tactics, start=1):
+            desc = _HUMAN_TACTIC_NAME.get(tac, tac)
+            res = env.step(tac)
+            lines.append(f"• Step {i} — {desc}: remaining gap ${sympy.latex(res.goal)} \\ge 0$")
+        lines.append("Every step passed exact symbolic checks. QED.")
         return "\n".join(lines)
 
     def explain_disproof(self, spec: ConjectureSpec, refute_res: RefuteResult) -> str:
@@ -618,20 +656,25 @@ class NarratorBrain:
         if not refute_res.refuted or refute_res.graph is None or refute_res.audit_verdict is None:
             return "No counterexample was found."
         g = refute_res.graph
+        cls_label = _HUMAN_CLASS_NAME.get(spec.graph_class, "connected graphs")
         named = identify_named_graph(g)
-        name_tag = f" (famous graph: {named.name}, {named.hog_id})" if named is not None else ""
+        name_tag = f" ({named.name})" if named is not None else ""
+        try:
+            margin_approx = f"{float(refute_res.audit_verdict.margin_50dp):.6g}"
+        except ValueError:
+            margin_approx = str(refute_res.audit_verdict.margin_50dp)
         return (
-            f"DISPROVED (FALSE) for {spec.graph_class}.\n"
-            f"Counterexample: simple connected graph on {g.number_of_nodes()} vertices and "
-            f"{g.number_of_edges()} edges{name_tag}.\n"
-            f"Canonical graph6 code: {refute_res.audit_verdict.graph6}\n"
-            f"Verified 50-digit violation margin (LHS - RHS): {refute_res.audit_verdict.margin_50dp}."
+            f"DISPROVED (FALSE) for {cls_label}.\n\n"
+            f"Counterexample: a simple connected graph with {g.number_of_nodes()} vertices and "
+            f"{g.number_of_edges()} edges{name_tag}, where the left side exceeds the right side by "
+            f"≈ {margin_approx} (verified to 50 decimal places)."
         )
 
     def explain_extremal(self, spec: ConjectureSpec, ext_res: ExtremalResult) -> str:
         """Summarize extremal boundary findings and invariant drivers in plain English."""
+        cls_label = _HUMAN_CLASS_NAME.get(spec.graph_class, "connected graphs")
         lines = [
-            f"UNBROKEN across tested graphs for {spec.graph_class}.",
+            f"No counterexample was found across tested {cls_label}.",
             f"Closest observed margin to equality: {ext_res.best_margin:.6f}.",
         ]
         if ext_res.top_graphs:
@@ -639,12 +682,38 @@ class NarratorBrain:
             named = identify_named_graph(top0["graph6"])
             tag = f" ({named.name})" if named is not None else ""
             lines.append(
-                f"Sharpest witness graph: n={top0['num_nodes']} vertices, graph6={top0['graph6']}{tag}, margin={top0['margin']:.6f}."
+                f"Sharpest witness graph has {top0['num_nodes']} vertices{tag} with margin {top0['margin']:.6f}."
             )
         if ext_res.saliency_ranking:
             top_invs = ", ".join(_HUMAN_INV_NAME.get(k, k) for k, _ in ext_res.saliency_ranking[:3])
-            lines.append(f"Top graph properties driving the gap: {top_invs}.")
+            lines.append(f"Key properties driving the gap: {top_invs}.")
         return "\n".join(lines)
+
+    @staticmethod
+    def _counterexample_widgets(spec: ConjectureSpec, g: nx.Graph, graph6: str, margin_50dp: str) -> list[dict[str, Any]]:
+        named = identify_named_graph(g)
+        title = (
+            f"Counterexample: {named.name}"
+            if named is not None
+            else f"Counterexample ({g.number_of_nodes()} vertices, {g.number_of_edges()} edges)"
+        )
+        evals = sorted((float(v) for v in np.linalg.eigvalsh(nx.to_numpy_array(g, dtype=float))), reverse=True)
+        return [
+            {
+                "type": "network_graph",
+                "title": title,
+                "graph6": graph6,
+                "num_nodes": g.number_of_nodes(),
+                "num_edges": g.number_of_edges(),
+                "named": named.name if named is not None else None,
+                "margin_50dp": margin_50dp,
+            },
+            {
+                "type": "spectrum_chart",
+                "title": "Adjacency Eigenvalue Spectrum",
+                "values": [round(v, 4) for v in evals],
+            },
+        ]
 
     def solve_english_question(
         self,
@@ -697,6 +766,7 @@ class NarratorBrain:
                         "graph6": verdict.graph6,
                         "margin_50dp": verdict.margin_50dp,
                         "explanation": self.explain_disproof(spec, ref_res),
+                        "widgets": self._counterexample_widgets(spec, g, verdict.graph6, verdict.margin_50dp),
                     }
 
         # 2. Symbolic proof attempt via MCTS
@@ -715,6 +785,13 @@ class NarratorBrain:
                     "spec_summary": spec_summary,
                     "tactics": proof_res.tactics,
                     "explanation": self.explain_proof(spec, proof_res),
+                    "widgets": [
+                        {
+                            "type": "proof_steps",
+                            "title": "Verified Proof Steps",
+                            "steps": self.build_proof_steps(spec, proof_res),
+                        }
+                    ],
                 }
 
         # 3. Deep Cross-Entropy RL counterexample hunt
@@ -744,11 +821,32 @@ class NarratorBrain:
                 "graph6": ref_res.audit_verdict.graph6,
                 "margin_50dp": ref_res.audit_verdict.margin_50dp,
                 "explanation": self.explain_disproof(spec, ref_res),
+                "widgets": self._counterexample_widgets(
+                    spec,
+                    ref_res.graph,
+                    ref_res.audit_verdict.graph6,
+                    ref_res.audit_verdict.margin_50dp,
+                ),
             }
 
         # 4. Unbroken survivor -> Extremal & saliency summary
         opt = ExtremalOptimizer(top_k=5, generations=3, population_size=32, seed=seed)
         ext_res = opt.optimize(spec, order=6)
+        ext_widgets: list[dict[str, Any]] = []
+        if ext_res.top_graphs:
+            top0 = ext_res.top_graphs[0]
+            named0 = identify_named_graph(top0["graph6"])
+            ext_widgets.append(
+                {
+                    "type": "network_graph",
+                    "title": f"Sharpest Witness: {named0.name}" if named0 else f"Sharpest Witness ({top0['num_nodes']} vertices)",
+                    "graph6": top0["graph6"],
+                    "num_nodes": top0["num_nodes"],
+                    "num_edges": None,
+                    "named": named0.name if named0 else None,
+                    "margin_50dp": f"{top0['margin']:.6f}",
+                }
+            )
         return {
             "status": "unbroken",
             "translator_source": translator_source,
@@ -759,4 +857,5 @@ class NarratorBrain:
             "best_margin": ext_res.best_margin,
             "top_graphs": ext_res.top_graphs,
             "explanation": self.explain_extremal(spec, ext_res),
+            "widgets": ext_widgets,
         }

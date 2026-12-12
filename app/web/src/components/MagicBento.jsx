@@ -20,27 +20,27 @@ const useIsomorphicLayoutEffect = typeof window === 'undefined' ? useEffect : us
 
 const THEMES = {
   dark: {
-    '--mb-surface': 'linear-gradient(180deg, #1a1820 0%, #121116 100%)',
-    '--mb-edge': 'rgba(255, 255, 255, 0.07)',
+    '--mb-surface': 'linear-gradient(180deg, #1d1f23 0%, #16171a 100%)',
+    '--mb-edge': 'rgba(255, 255, 255, 0.08)',
     '--mb-highlight': 'rgba(255, 255, 255, 0.06)',
-    '--mb-shadow': '0 24px 48px -28px rgba(0, 0, 0, 0.85), 0 8px 18px -12px rgba(0, 0, 0, 0.6)',
-    '--mb-tile': 'linear-gradient(180deg, #3a3644 0%, #27242f 100%)',
-    '--mb-tile-edge': 'rgba(255, 255, 255, 0.07)',
-    '--mb-tile-highlight': 'rgba(255, 255, 255, 0.12)',
-    '--mb-tile-shadow': '0 4px 10px -4px rgba(0, 0, 0, 0.7)',
+    '--mb-shadow': '0 16px 36px -24px rgba(0, 0, 0, 0.8), 0 6px 14px -10px rgba(0, 0, 0, 0.55)',
+    '--mb-tile': 'linear-gradient(180deg, #2a2d33 0%, #202227 100%)',
+    '--mb-tile-edge': 'rgba(255, 255, 255, 0.08)',
+    '--mb-tile-highlight': 'rgba(255, 255, 255, 0.1)',
+    '--mb-tile-shadow': '0 4px 10px -4px rgba(0, 0, 0, 0.65)',
     '--mb-well': 'rgba(255, 255, 255, 0.03)',
     '--mb-well-edge': 'rgba(255, 255, 255, 0.06)',
-    '--mb-ink': '#f4f4f5',
-    '--mb-muted': 'rgba(244, 244, 245, 0.6)',
-    '--mb-faint': 'rgba(244, 244, 245, 0.3)',
-    '--mb-line': 'rgba(244, 244, 245, 0.1)',
-    '--mb-secondary': '#a1a1aa',
-    '--mb-secondary-ink': '#121016',
-    '--mb-cursor-stroke': 'rgba(18, 16, 22, 0.9)',
-    '--mb-ring': 'rgba(18, 16, 22, 0.85)',
-    '--mb-focus': 'rgba(244, 244, 245, 0.5)',
-    '--mb-glow-alpha': 0.85,
-    '--mb-spot-alpha': 0.07
+    '--mb-ink': '#f3f4f6',
+    '--mb-muted': 'rgba(243, 244, 246, 0.62)',
+    '--mb-faint': 'rgba(243, 244, 246, 0.32)',
+    '--mb-line': 'rgba(243, 244, 246, 0.1)',
+    '--mb-secondary': '#9ca3af',
+    '--mb-secondary-ink': '#121316',
+    '--mb-cursor-stroke': 'rgba(18, 19, 22, 0.9)',
+    '--mb-ring': 'rgba(18, 19, 22, 0.85)',
+    '--mb-focus': 'rgba(243, 244, 246, 0.5)',
+    '--mb-glow-alpha': 0.55,
+    '--mb-spot-alpha': 0.05
   },
   light: {
     '--mb-surface': 'linear-gradient(180deg, #ffffff 0%, #f7f7f9 100%)',
@@ -110,7 +110,7 @@ const parseRgb = value => {
 
 const inkFor = rgb => {
   const [r, g, b] = rgb.map(channel => channel / 255);
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.55 ? '#121016' : '#ffffff';
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.55 ? '#121316' : '#ffffff';
 };
 
 const CHART = [3.1, 3.8, 3.5, 4.9, 4.4, 5.8, 5.3, 6.9, 6.5, 8.2, 9.4, 12.4];

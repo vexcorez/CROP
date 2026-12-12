@@ -133,6 +133,9 @@ class ControllerRouter:
         if any(topic in low for topic in _OUT_OF_SCOPE_TOPICS):
             return "OUT_OF_SCOPE", "deterministic_guard", raw, "default"
 
+        if low.startswith("/plot"):
+            return "GENERAL_MATH", "deterministic_guard", raw, "default"
+
         if low.startswith(("/conjecture", "/audit", "/prove", "/disprove")):
             return "GRAPH_MATH", "deterministic_guard", raw, "default"
 
@@ -214,10 +217,22 @@ class ControllerRouter:
                         "screen_violations": violations,
                     }
                 )
-            lines = ["Generated 5 domain-safe graph conjectures and screened them on 64 canonical graphs:"]
+            cls_human = {
+                "CLASS_CONN": "connected graphs",
+                "CLASS_TREE": "trees",
+                "CLASS_BIP": "bipartite graphs",
+                "CLASS_CUBIC": "cubic graphs",
+                "CLASS_TRIFREE": "triangle-free graphs",
+                "CLASS_PLANAR": "planar graphs",
+            }.get(cls_use, "connected graphs")
+            lines = [f"Generated 5 novel inequalities for {cls_human} and screened them across 64 graphs:"]
             for idx, c in enumerate(cards, 1):
-                st_txt = "UNBROKEN (candidate)" if c["screen_violations"] == 0 else f"Refuted on {c['screen_violations']} test graphs"
-                lines.append(f"  {idx}. {' '.join(c['prefix_tokens'])}  —  {st_txt}")
+                st_txt = (
+                    "holds across all 64 test graphs"
+                    if c["screen_violations"] == 0
+                    else f"disproved on {c['screen_violations']} test graph(s)"
+                )
+                lines.append(f"• Candidate {idx}: ${c['latex']}$ — {st_txt}")
             return {
                 "status": "conjectures",
                 "domain": "graph_theory",
@@ -225,13 +240,20 @@ class ControllerRouter:
                 "graph_class": cls_use,
                 "latex": cards[0]["latex"],
                 "prefix_tokens": cards[0]["prefix_tokens"],
-                "spec_summary": f"Generated {len(cards)} conjectures for {cls_use}",
+                "spec_summary": f"Generated {len(cards)} conjectures for {cls_human}",
                 "explanation": "\n".join(lines),
                 "conjectures": cards,
+                "widgets": [
+                    {
+                        "type": "conjecture_list",
+                        "title": f"Generated Conjectures ({cls_human})",
+                        "items": cards,
+                    }
+                ],
                 "thought_steps": [
-                    f"Sampled 5 valid ASTs for {cls_use}",
+                    f"Sampled 5 valid conjectures for {cls_human}",
                     "Screened each against 64 canonical graphs",
-                    "Ranked unbroken vs refuted candidates",
+                    "Ranked unbroken vs disproved candidates",
                 ],
                 "elapsed_sec": round(time.perf_counter() - t0, 2),
             }
@@ -321,16 +343,16 @@ class ControllerRouter:
                 "status": "out_of_scope",
                 "domain": "open_problem",
                 "translator_source": "soundness_firewall",
-                "latex": r"\text{Outside verified kernel scope — zero fabrication policy}",
-                "spec_summary": "Outside verified kernel scope",
+                "latex": "",
+                "spec_summary": "Outside verified scope",
                 "explanation": (
-                    "That question is outside what CROP's deterministic proof/verification kernels can formally check today, "
-                    "and CROP's zero-hallucination firewall refuses to guess math results.\n\n"
-                    "Try graph theory claims, Algebra, Calculus, Linear Algebra, Number Theory, or real inequalities!"
+                    "That open problem is outside what CROP's verification engine can formally check today, "
+                    "and CROP never guesses or fabricates mathematical results.\n\n"
+                    "Try asking me to plot a function, solve algebra/calculus, inspect a matrix, or prove/disprove a graph conjecture."
                 ),
                 "thought_steps": [
-                    f"Controller routed to OUT_OF_SCOPE ({route_source})",
-                    "Refused speculative answering per zero-hallucination policy",
+                    "Recognized unsolved or out-of-scope open conjecture",
+                    "Declined speculative answer per verification policy",
                 ],
                 "elapsed_sec": round(time.perf_counter() - t0, 2),
             }

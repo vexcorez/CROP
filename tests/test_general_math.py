@@ -119,3 +119,35 @@ def test_ode_gradient_and_combinatorics() -> None:
     fact_res = solve_general_math("factorial(6)")
     assert fact_res["status"] == "solved"
     assert "= 720" in fact_res["spec_summary"]
+
+
+def test_plotting_and_inline_widgets() -> None:
+    """Verify 2D function plotting and automatic inline widget generation."""
+    plot_res = solve_general_math("plot sin(x) * exp(-x/5) from 0 to 10")
+    assert plot_res["status"] == "solved"
+    assert plot_res["domain"] == "plotting"
+    w_plot = plot_res["widgets"][0]
+    assert w_plot["type"] == "function_plot"
+    assert w_plot["x_range"] == [0.0, 10.0]
+    assert len(w_plot["series"][0]["segments"]) >= 1
+    assert len(w_plot["series"][0]["segments"][0]) >= 50
+
+    solve_res = solve_general_math("solve x^2 - 5*x + 6 = 0")
+    assert solve_res["widgets"][0]["type"] == "function_plot"
+    assert len(solve_res["widgets"][0]["markers"]) == 2
+
+    def_int = solve_general_math("integral of sin(x) from 0 to pi")
+    assert def_int["widgets"][0]["type"] == "function_plot"
+    assert def_int["widgets"][0]["shade"] is not None
+
+    deriv = solve_general_math("derivative of x^3 * sin(x)")
+    assert deriv["widgets"][0]["type"] == "function_plot"
+    assert len(deriv["widgets"][0]["series"]) == 2
+
+    eig = solve_general_math("eigenvalues of [[2, 1], [1, 2]]")
+    assert eig["widgets"][0]["type"] == "spectrum_chart"
+    assert eig["widgets"][0]["values"] == [3.0, 1.0]
+
+    ineq = solve_general_math("For all real x, is x^2 >= x?")
+    assert ineq["widgets"][0]["type"] == "function_plot"
+    assert len(ineq["widgets"][0]["markers"]) == 1

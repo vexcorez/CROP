@@ -12,35 +12,46 @@ import {
   Tick02Icon
 } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react';
-import GlassSurface from './components/GlassSurface';
-import GraphLab from './components/GraphLab';
+import InlineWidgets from './components/InlineWidgets';
 import MagicBento from './components/MagicBento';
 import PromptBar from './components/PromptBar';
+import RichMathText from './components/RichMathText';
 import SearchVisualizer from './components/SearchVisualizer';
 import ThoughtLine from './components/ThoughtLine';
 
 const GRAPH_SOURCES = [
-  { key: 'connected', name: 'connected', description: 'All connected simple graphs (n >= 3)', icon: Globe02Icon },
-  { key: 'tree', name: 'tree', description: 'Connected trees (m = n - 1)', icon: GitBranchIcon },
-  { key: 'bipartite', name: 'bipartite', description: 'Connected bipartite graphs', icon: ChartLineData01Icon },
-  { key: 'cubic', name: 'cubic', description: 'Connected 3-regular graphs', icon: SparklesIcon },
-  { key: 'triangle-free', name: 'triangle-free', description: 'Connected triangle-free graphs', icon: File02Icon },
-  { key: 'planar', name: 'planar', description: 'Connected planar graphs', icon: Key01Icon }
+  { key: 'connected', name: 'connected', description: 'All connected simple graphs', icon: Globe02Icon },
+  { key: 'tree', name: 'tree', description: 'Trees', icon: GitBranchIcon },
+  { key: 'bipartite', name: 'bipartite', description: 'Bipartite graphs', icon: ChartLineData01Icon },
+  { key: 'cubic', name: 'cubic', description: 'Cubic (3-regular) graphs', icon: SparklesIcon },
+  { key: 'triangle-free', name: 'triangle-free', description: 'Triangle-free graphs', icon: File02Icon },
+  { key: 'planar', name: 'planar', description: 'Planar graphs', icon: Key01Icon }
 ];
 
 const CROP_COMMANDS = [
-  { key: 'prove', name: '/prove', description: 'Translate and search for a formal symbolic proof' },
-  { key: 'disprove', name: '/disprove', description: 'Hunt for a 50-digit verified counterexample' },
-  { key: 'conjecture', name: '/conjecture', description: 'Generate & screen 5 novel graph inequalities' },
-  { key: 'audit', name: '/audit', description: 'Re-verify discoveries in zero-ML subprocess' }
+  { key: 'plot', name: '/plot', description: 'Plot a 2D mathematical function interactively' },
+  { key: 'prove', name: '/prove', description: 'Search for a verified step-by-step proof' },
+  { key: 'disprove', name: '/disprove', description: 'Search for an exact counterexample' },
+  { key: 'conjecture', name: '/conjecture', description: 'Generate & screen new graph inequalities' }
 ];
 
 const CROP_MODELS = [
-  { key: 'crop-20m', name: 'CROP 20M + Narrator', tag: 'Neural' },
-  { key: 'kernel-only', name: 'Deterministic Kernel', tag: 'Exact' }
+  { key: 'crop-20m', name: 'CROP AI', tag: 'Full' },
+  { key: 'kernel-only', name: 'Exact Kernel', tag: 'Direct' }
 ];
 
 const EFFORT_LEVELS = ['Low', 'Medium', 'High', 'Extra', 'Max'];
+
+const HUMAN_CLASS = {
+  CLASS_CONN: 'Connected graphs',
+  CLASS_TREE: 'Trees',
+  CLASS_BIP: 'Bipartite graphs',
+  CLASS_REG: 'Regular graphs',
+  CLASS_CUBIC: 'Cubic graphs',
+  CLASS_TRIFREE: 'Triangle-free graphs',
+  CLASS_CLAWFREE: 'Claw-free graphs',
+  CLASS_PLANAR: 'Planar graphs'
+};
 
 function KatexBlock({ tex }) {
   const html = useMemo(() => {
@@ -54,19 +65,19 @@ function KatexBlock({ tex }) {
 }
 
 function StatusBadge({ status }) {
+  if (!status || status === 'chat' || status === 'concept') return null;
   const map = {
-    proved: { label: 'PROVED TRUE', cls: 'badge--proved' },
-    disproved: { label: 'DISPROVED', cls: 'badge--disproved' },
-    solved: { label: 'SOLVED', cls: 'badge--proved' },
-    concept: { label: 'CONCEPT', cls: 'badge--conj' },
-    chat: { label: 'CHAT', cls: 'badge--chat' },
-    out_of_scope: { label: 'OUT OF SCOPE', cls: 'badge--unbroken' },
-    unbroken: { label: 'UNBROKEN', cls: 'badge--unbroken' },
-    conjectures: { label: 'CONJECTURES', cls: 'badge--conj' },
-    audited: { label: 'AUDITED', cls: 'badge--proved' },
-    error: { label: 'PARSE ERROR', cls: 'badge--disproved' }
+    proved: { label: 'Proved', cls: 'badge--proved' },
+    disproved: { label: 'Disproved', cls: 'badge--disproved' },
+    solved: { label: 'Solved', cls: 'badge--proved' },
+    out_of_scope: { label: 'Out of scope', cls: 'badge--unbroken' },
+    unbroken: { label: 'Unbroken', cls: 'badge--unbroken' },
+    conjectures: { label: 'Conjectures', cls: 'badge--conj' },
+    audited: { label: 'Audited', cls: 'badge--proved' },
+    error: { label: 'Needs clarification', cls: 'badge--disproved' }
   };
-  const info = map[status] || { label: (status || 'RESULT').toUpperCase(), cls: 'badge--conj' };
+  const info = map[status];
+  if (!info) return null;
   return <span className={`verdict-badge ${info.cls}`}>{info.label}</span>;
 }
 
@@ -152,7 +163,7 @@ export default function App() {
       id: pendingId,
       role: 'assistant',
       loading: true,
-      thoughtSteps: ['Parsing English question into CROP prefix DSL', 'Screening 64 canonical graphs']
+      thoughtSteps: ['Analyzing mathematical request', 'Running exact verification']
     };
 
     let targetId = activeChatId;
@@ -227,7 +238,7 @@ export default function App() {
           } else if (evName === 'result') {
             finalPayload = parsed;
           } else if (evName === 'error') {
-            streamErr = parsed.error || 'Could not parse or evaluate question.';
+            streamErr = parsed.error || 'Could not understand or evaluate that expression.';
           }
         }
       }
@@ -240,8 +251,8 @@ export default function App() {
             loading: false,
             searchTrace: collectedTrace,
             status: 'error',
-            explanation: streamErr || 'Could not parse or evaluate question.',
-            thought_steps: ['Translator reported syntax ambiguity'],
+            explanation: streamErr || 'Could not understand or evaluate that expression.',
+            thought_steps: ['Could not parse input format'],
             elapsed_sec: 0.1
           };
       setChats(prev =>
@@ -265,7 +276,7 @@ export default function App() {
                           loading: false,
                           status: 'error',
                           explanation: err.message || 'Connection interrupted or stopped.',
-                          thought_steps: ['Request aborted'],
+                          thought_steps: ['Stopped'],
                           elapsed_sec: 0.0
                         }
                       : m
@@ -300,7 +311,7 @@ export default function App() {
         setSetupErr(data.error || 'Failed to load weights');
       } else {
         setStatus(data);
-        setSetupMsg('Weights loaded successfully into memory.');
+        setSetupMsg('Model weights loaded successfully.');
       }
     } catch (err) {
       setSetupErr(String(err));
@@ -309,42 +320,42 @@ export default function App() {
 
   const starterCards = [
     {
-      label: 'Symbolic Proof',
-      title: 'Prove a Graph Theorem',
+      label: 'Interactive Plot',
+      title: 'Plot a Function',
+      description: 'Graph sin(x) · exp(-x/5) with hover coordinates and zoom.',
+      icon: <HugeiconsIcon icon={ChartLineData01Icon} size={15} strokeWidth={2.2} />,
+      onClick: () => askQuestion('plot sin(x) * exp(-x/5) from 0 to 12')
+    },
+    {
+      label: 'Calculus & Area',
+      title: 'Definite Integral',
+      description: 'Integrate sin(x) from 0 to π with shaded geometric area.',
+      icon: <HugeiconsIcon icon={SparklesIcon} size={15} strokeWidth={2.2} />,
+      onClick: () => askQuestion('integral of sin(x) from 0 to pi')
+    },
+    {
+      label: 'Theorem Prover',
+      title: 'Prove a Statement',
       description: 'Is the average degree of a connected graph always at most its largest eigenvalue?',
       icon: <HugeiconsIcon icon={Tick02Icon} size={15} strokeWidth={2.2} />,
       onClick: () => askQuestion('For any connected graph, is the average degree at most the largest eigenvalue?')
     },
     {
-      label: '50-dp Refuter',
-      title: 'Disprove & Draw Graph',
-      description: 'Is the spectral radius at most the square root of the number of edges?',
-      icon: <HugeiconsIcon icon={SparklesIcon} size={15} strokeWidth={2.2} />,
-      onClick: () => askQuestion('Is the spectral radius at most the square root of the number of edges?')
-    },
-    {
-      label: 'Calculus & Matrices',
-      title: 'Solve College Math',
-      description: 'Compute symbolic derivatives, definite integrals, limits, and matrix eigenvalues.',
-      icon: <HugeiconsIcon icon={ChartLineData01Icon} size={15} strokeWidth={2.2} />,
-      onClick: () => askQuestion('derivative of x^3 * sin(x)')
-    },
-    {
-      label: 'Concept Tutor',
-      title: 'Explain a Theorem',
-      description: 'Ask about spectral radius, Mantel’s theorem, Cauchy-Schwarz, or say Hello!',
+      label: 'Counterexamples',
+      title: 'Disprove & Visualize',
+      description: 'Test a spectral radius bound and inspect its counterexample + spectrum.',
       icon: <HugeiconsIcon icon={GitBranchIcon} size={15} strokeWidth={2.2} />,
-      onClick: () => askQuestion("What is Mantel's theorem?")
+      onClick: () => askQuestion('Is the spectral radius at most the square root of the number of edges?')
     }
   ];
 
   const discoveryKPIs = useMemo(() => {
     const counts = status?.discovery_counts || {};
     return [
-      { label: 'Verified Proofs', title: `${counts.proved || 0}`, description: 'Closed formally inside ProofEnv', visual: 'automation' },
-      { label: 'Disproved', title: `${counts.disproved || 0}`, description: 'Verified at 50-digit mpmath precision', visual: 'analytics' },
-      { label: 'Created & Proved', title: `${counts.created_and_proved || 0}`, description: 'Novel theorems discovered autonomously', visual: 'integration' },
-      { label: 'Extremal Bounds', title: `${counts.extremal || 0}`, description: 'Sharp witnesses & saliency probes', visual: 'dashboard' }
+      { label: 'Proved', title: `${counts.proved || 0}`, description: 'Verified step-by-step theorems', visual: 'automation' },
+      { label: 'Disproved', title: `${counts.disproved || 0}`, description: 'Refuted with exact counterexamples', visual: 'analytics' },
+      { label: 'Discovered', title: `${counts.created_and_proved || 0}`, description: 'New theorems found & proved', visual: 'integration' },
+      { label: 'Extremal', title: `${counts.extremal || 0}`, description: 'Sharp boundary graphs explored', visual: 'dashboard' }
     ];
   }, [status]);
 
@@ -358,14 +369,17 @@ export default function App() {
     return rows.reverse();
   }, [discoveries, discFilter]);
 
+  const anyNeuralLoaded = Boolean(
+    status?.math_loaded || status?.controller_loaded || status?.chat_loaded || status?.lora_language_loaded
+  );
+
   return (
     <div className="crop-shell">
       <aside className="crop-sidebar">
         <div className="sidebar-top">
           <div className="brand-row">
-            <img src="/crop-logo.svg" alt="CROP AI logo" className="brand-logo" />
-            <span className="brand-name">CROP AI</span>
-            <span className="brand-tag">20M</span>
+            <img src="/crop-logo.svg" alt="CROP logo" className="brand-logo" />
+            <span className="brand-name">CROP</span>
           </div>
 
           <button type="button" className="new-chat-btn" onClick={startNewChat}>
@@ -376,10 +390,7 @@ export default function App() {
           <nav className="nav-list">
             {[
               { id: 'chat', label: 'Chat', icon: SparklesIcon },
-              { id: 'lab', label: 'Graph Lab', icon: Globe02Icon },
-              { id: 'discoveries', label: 'Discoveries', icon: ChartLineData01Icon },
-              { id: 'benchmarks', label: 'Benchmarks', icon: GitBranchIcon },
-              { id: 'setup', label: 'Model Setup', icon: Key01Icon }
+              { id: 'explore', label: 'Explore', icon: ChartLineData01Icon }
             ].map(item => (
               <button
                 key={item.id}
@@ -395,9 +406,9 @@ export default function App() {
         </div>
 
         <div className="sidebar-history">
-          <div className="history-label">RECENT SESSIONS</div>
+          <div className="history-label">RECENT</div>
           {chats.length === 0 ? (
-            <div className="history-empty">No sessions yet</div>
+            <div className="history-empty">No recent chats</div>
           ) : (
             chats.map(c => (
               <div
@@ -417,7 +428,7 @@ export default function App() {
                 }}
               >
                 <span className="history-title">{c.title}</span>
-                <button type="button" className="history-del" aria-label="Delete session" onClick={e => deleteChat(c.id, e)}>
+                <button type="button" className="history-del" aria-label="Delete chat" onClick={e => deleteChat(c.id, e)}>
                   <HugeiconsIcon icon={Cancel01Icon} size={12} strokeWidth={2} />
                 </button>
               </div>
@@ -426,31 +437,14 @@ export default function App() {
         </div>
 
         <div className="sidebar-footer">
-          <div className="engine-card">
-            <div className="engine-card__title">Modular Brains Status</div>
-            <div className="engine-pill">
-              <span className={`dot ${status?.controller_loaded ? 'dot--on' : 'dot--idle'}`} />
-              <span>Controller: {status?.controller_loaded ? 'Neural' : 'Guard Router'}</span>
-            </div>
-            <div className="engine-pill">
-              <span className={`dot ${status?.lora_language_loaded || status?.chat_loaded ? 'dot--on' : 'dot--idle'}`} />
-              <span>
-                Language:{' '}
-                {status?.lora_language_loaded ? 'Qwen2.5 LoRA' : status?.chat_loaded ? 'Chat Neural' : 'Grounded'}
-              </span>
-            </div>
-            <div className="engine-pill">
-              <span className={`dot ${status?.math_loaded ? 'dot--on' : 'dot--idle'}`} />
-              <span>Math Brain: {status?.math_loaded ? 'Loaded (20M)' : 'Kernel Mode'}</span>
-            </div>
-            <div className="engine-pill">
-              <span className={`dot ${status?.narrator_loaded ? 'dot--on' : 'dot--idle'}`} />
-              <span>Narrator: {status?.narrator_loaded ? 'Neural' : 'Exact Fallback'}</span>
-            </div>
-            <button type="button" className="setup-cta" onClick={() => setNav('setup')}>
-              Load Weights / Setup
-            </button>
-          </div>
+          <button
+            type="button"
+            className={`nav-item settings-btn ${nav === 'setup' ? 'is-active' : ''}`}
+            onClick={() => setNav('setup')}
+          >
+            <span className={`dot ${anyNeuralLoaded ? 'dot--on' : 'dot--idle'}`} />
+            <span>Settings</span>
+          </button>
         </div>
       </aside>
 
@@ -461,12 +455,11 @@ export default function App() {
               {!activeChat ? (
                 <div className="hero-wrap">
                   <div className="hero-emblem">
-                    <img src="/crop-logo.svg" alt="CROP AI" className="hero-logo" />
+                    <img src="/crop-logo.svg" alt="CROP" className="hero-logo" />
                   </div>
-                  <div className="hero-eyebrow">CROP AI · Neuro-Symbolic Discovery Engine</div>
-                  <h1 className="hero-title">Prove, Disprove &amp; Inspect Mathematics</h1>
+                  <h1 className="hero-title">What can I help you solve?</h1>
                   <p className="hero-sub">
-                    Chat naturally, watch CROP evolve counterexamples live, or construct graphs in the Graph Lab — every mathematical claim passes exact SymPy deduction and 50-digit verification.
+                    Ask a question in plain English, plot functions interactively, or test mathematical theorems with exact verification.
                   </p>
                   <div className="hero-bento">
                     <MagicBento
@@ -498,22 +491,17 @@ export default function App() {
                           <div className="ai-card__top">
                             <ThoughtLine
                               working={Boolean(msg.loading)}
-                              label="Verifying with Math Kernel…"
+                              label="Thinking…"
                               doneLabel="Verified in"
                               steps={msg.thought_steps || msg.thoughtSteps || []}
                               elapsed={msg.loading ? undefined : msg.elapsed_sec}
                               fontSize={13}
-                              color="#d4d4d8"
+                              color="#9ca3af"
                               glyphColor="#e5e7eb"
                               collapsible={true}
                               collapseOnSettle={!msg.loading}
                             />
-                            {!msg.loading && (
-                              <div className="badge-cluster">
-                                {msg.route && <span className="route-pill">Controller → {msg.route.replaceAll('_', ' ')}</span>}
-                                <StatusBadge status={msg.status} />
-                              </div>
-                            )}
+                            {!msg.loading && <StatusBadge status={msg.status} />}
                           </div>
 
                           {(msg.loading || (msg.searchTrace || []).some(ev => ev.stage === 'ce_rl')) && (
@@ -526,53 +514,61 @@ export default function App() {
 
                           {!msg.loading && (
                             <div className="ai-card__body">
-                              {msg.latex && (
-                                <GlassSurface
-                                  width="100%"
-                                  height="auto"
-                                  borderRadius={14}
-                                  refraction={false}
-                                  backgroundOpacity={0.08}
-                                  className="formula-glass"
-                                >
+                              {msg.latex && msg.status !== 'chat' && (
+                                <div className="formula-card">
                                   <KatexBlock tex={msg.latex} />
-                                </GlassSurface>
-                              )}
-
-                              {(msg.translator_source || msg.domain || msg.extracted_claim || (msg.prefix_tokens && msg.prefix_tokens.length > 0)) && (
-                                <div className="meta-strip">
-                                  {msg.domain && <span>Domain: <strong>{msg.domain}</strong></span>}
-                                  {msg.translator_source && <span>Engine: <strong>{msg.translator_source}</strong></span>}
-                                  {msg.graph_class && <span>Class: <code>{msg.graph_class}</code></span>}
-                                  {msg.extracted_claim && <span>Claim: <code>{msg.extracted_claim}</code></span>}
-                                  {msg.prefix_tokens && msg.prefix_tokens.length > 0 && (
-                                    <span>DSL: <code>{msg.prefix_tokens.join(' ')}</code></span>
-                                  )}
                                 </div>
                               )}
 
-                              <pre className="explanation-text">{msg.explanation}</pre>
+                              <RichMathText text={msg.explanation} />
+
+                              <InlineWidgets widgets={msg.widgets} onAsk={askQuestion} />
 
                               {msg.try_prompt && (
                                 <div className="try-row">
                                   <button type="button" className="run-btn" onClick={() => askQuestion(msg.try_prompt)}>
-                                    Verify Live: {msg.try_prompt}
+                                    Try: {msg.try_prompt}
                                   </button>
                                 </div>
                               )}
 
-                              {msg.graph6 && (
+                              {msg.graph6 && !(msg.widgets || []).some(w => w.type === 'network_graph') && (
                                 <div className="ce-panel">
                                   <img
                                     src={`/api/graph.png?g6=${encodeURIComponent(msg.graph6)}`}
-                                    alt={`Counterexample ${msg.graph6}`}
+                                    alt="Counterexample graph"
                                     className="ce-image"
                                   />
-                                  <div className="ce-meta">
-                                    <div><span className="muted">Canonical graph6:</span> <code>{msg.graph6}</code></div>
-                                    <div><span className="muted">50-digit margin:</span> <code>{msg.margin_50dp}</code></div>
-                                  </div>
                                 </div>
+                              )}
+
+                              {(msg.graph6 || (msg.prefix_tokens && msg.prefix_tokens.length > 0) || msg.margin_50dp) && (
+                                <details className="tech-details">
+                                  <summary>Verification details</summary>
+                                  <div className="tech-details__body">
+                                    {msg.graph_class && (
+                                      <div>
+                                        <span className="muted">Domain:</span> {HUMAN_CLASS[msg.graph_class] || msg.graph_class}
+                                      </div>
+                                    )}
+                                    {msg.graph6 && (
+                                      <div>
+                                        <span className="muted">Graph encoding:</span> <code>{msg.graph6}</code>
+                                      </div>
+                                    )}
+                                    {msg.margin_50dp && (
+                                      <div>
+                                        <span className="muted">50-digit margin:</span> <code>{msg.margin_50dp}</code>
+                                      </div>
+                                    )}
+                                    {msg.prefix_tokens && msg.prefix_tokens.length > 0 && (
+                                      <div>
+                                        <span className="muted">Formal expression:</span>{' '}
+                                        <code>{msg.prefix_tokens.join(' ')}</code>
+                                      </div>
+                                    )}
+                                  </div>
+                                </details>
                               )}
                             </div>
                           )}
@@ -587,7 +583,7 @@ export default function App() {
 
             <div className="composer-dock">
               <PromptBar
-                placeholder="Ask a graph-theory question in plain English (try @cubic or /conjecture)..."
+                placeholder="Ask a math question, plot a function, or test a theorem..."
                 sources={GRAPH_SOURCES}
                 commands={CROP_COMMANDS}
                 models={CROP_MODELS}
@@ -608,34 +604,28 @@ export default function App() {
           </div>
         )}
 
-        {nav === 'lab' && (
-          <div className="panel-scroll panel-scroll--wide">
-            <div className="panel-head">
-              <div>
-                <h2>Interactive Graph Lab</h2>
-                <p>Construct custom graphs or load famous specimens, inspect all 25 invariants live, and audit conjectures to 50 digits.</p>
-              </div>
-            </div>
-            <GraphLab onAskInChat={q => askQuestion(q)} />
-          </div>
-        )}
-
-        {nav === 'discoveries' && (
+        {nav === 'explore' && (
           <div className="panel-scroll">
             <div className="panel-head">
               <div>
-                <h2>Verified Discoveries</h2>
-                <p>Every proof and counterexample listed here is independently verified by the kernel.</p>
+                <h2>Explore Mathematics &amp; Discoveries</h2>
+                <p>Verified theorems, counterexamples, and ready-to-run problems you can test live in Chat.</p>
               </div>
               <div className="filter-pills">
-                {['all', 'disproved', 'proved', 'created_and_proved', 'extremal'].map(k => (
+                {[
+                  { id: 'all', label: 'All' },
+                  { id: 'proved', label: 'Proved' },
+                  { id: 'disproved', label: 'Disproved' },
+                  { id: 'created_and_proved', label: 'Discovered' },
+                  { id: 'extremal', label: 'Extremal' }
+                ].map(k => (
                   <button
-                    key={k}
+                    key={k.id}
                     type="button"
-                    className={`filter-pill ${discFilter === k ? 'is-active' : ''}`}
-                    onClick={() => setDiscFilter(k)}
+                    className={`filter-pill ${discFilter === k.id ? 'is-active' : ''}`}
+                    onClick={() => setDiscFilter(k.id)}
                   >
-                    {k.replaceAll('_', ' ')}
+                    {k.label}
                   </button>
                 ))}
               </div>
@@ -645,7 +635,7 @@ export default function App() {
               <MagicBento
                 items={discoveryKPIs}
                 columns={4}
-                rowHeight={170}
+                rowHeight={154}
                 gap={12}
                 radius={14}
                 theme="dark"
@@ -656,65 +646,51 @@ export default function App() {
               />
             </div>
 
-            <div className="disc-grid">
-              {flatDiscoveries.length === 0 ? (
-                <div className="empty-state">
-                  No entries in <code>data/discoveries/</code> yet. Run Cloud Run 2/3 or ask a question in Chat!
-                </div>
-              ) : (
-                flatDiscoveries.map((item, idx) => (
-                  <div key={`${item.ast_hash || idx}-${idx}`} className="disc-card">
-                    <div className="disc-card__head">
-                      <StatusBadge status={item.kind === 'created_and_proved' ? 'proved' : item.kind} />
-                      <code>{item.id}</code>
+            {flatDiscoveries.length > 0 && (
+              <>
+                <h3 className="section-subhead">Verified Library</h3>
+                <div className="disc-grid">
+                  {flatDiscoveries.map((item, idx) => (
+                    <div key={`${item.ast_hash || idx}-${idx}`} className="disc-card">
+                      <div className="disc-card__head">
+                        <StatusBadge status={item.kind === 'created_and_proved' ? 'proved' : item.kind} />
+                        <span className="muted-sm">{HUMAN_CLASS[item.graph_class] || 'Connected graphs'}</span>
+                      </div>
+                      {item.latex && <KatexBlock tex={item.latex} />}
+                      {item.graph6 && (
+                        <img
+                          src={`/api/graph.png?g6=${encodeURIComponent(item.graph6)}`}
+                          alt="Verified witness graph"
+                          className="ce-image"
+                        />
+                      )}
                     </div>
-                    {item.latex && <KatexBlock tex={item.latex} />}
-                    {item.graph6 && (
-                      <img
-                        src={`/api/graph.png?g6=${encodeURIComponent(item.graph6)}`}
-                        alt={item.graph6}
-                        className="ce-image"
-                      />
-                    )}
-                    {item.tactics && (
-                      <div className="tactic-list">Tactics: <code>{item.tactics.join(' -> ')}</code></div>
-                    )}
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        )}
+                  ))}
+                </div>
+              </>
+            )}
 
-        {nav === 'benchmarks' && (
-          <div className="panel-scroll">
-            <div className="panel-head">
-              <div>
-                <h2>Benchmark & Frontier Targets</h2>
-                <p>Click any problem from <code>data/open_conjectures/targets.json</code> to test it live in Chat.</p>
-              </div>
-            </div>
+            <h3 className="section-subhead">Try Open &amp; Classic Problems</h3>
             <div className="bench-list">
-              {(discoveries.targets || []).map(t => (
-                <div key={t.id} className="bench-row">
-                  <div className="bench-info">
-                    <div className="bench-top">
-                      <span className="bench-id">{t.id}</span>
-                      <span className="bench-group">{t.group}</span>
-                      <code>{t.graph_class}</code>
+              {(discoveries.targets || []).map((t, idx) => {
+                const promptText = t.description.includes(':') ? t.description.split(':').slice(1).join(':').trim() : t.description;
+                return (
+                  <div key={t.id || idx} className="bench-row">
+                    <div className="bench-info">
+                      <div className="bench-top">
+                        <span className="bench-group">{HUMAN_CLASS[t.graph_class] || 'Connected graphs'}</span>
+                        {t.group && <span className="muted-sm">{t.group}</span>}
+                      </div>
+                      <div className="bench-desc">
+                        <RichMathText text={promptText} />
+                      </div>
                     </div>
-                    <div className="bench-desc">{t.description}</div>
-                    <div className="bench-tokens"><code>{t.prefix_tokens.join(' ')}</code></div>
+                    <button type="button" className="run-btn" onClick={() => askQuestion(promptText)}>
+                      Ask in Chat
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    className="run-btn"
-                    onClick={() => askQuestion(`${t.description.split(':')[1] || t.description}`)}
-                  >
-                    Run in Chat
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
@@ -723,69 +699,87 @@ export default function App() {
           <div className="panel-scroll">
             <div className="panel-head">
               <div>
-                <h2>Model Setup & Easy Configuration</h2>
-                <p>Point CROP to your trained weights (from Colab Drive) or leave blank to use exact kernel verification.</p>
+                <h2>Settings &amp; Model Weights</h2>
+                <p>Configure trained neural checkpoints or run directly with exact symbolic verification.</p>
               </div>
             </div>
 
             <div className="setup-card">
+              <div className="status-summary-row">
+                <div className="status-chip">
+                  <span className={`dot ${status?.controller_loaded ? 'dot--on' : 'dot--idle'}`} />
+                  Router {status?.controller_loaded ? 'Neural' : 'Guard'}
+                </div>
+                <div className="status-chip">
+                  <span className={`dot ${status?.lora_language_loaded || status?.chat_loaded ? 'dot--on' : 'dot--idle'}`} />
+                  Language {status?.lora_language_loaded ? 'Qwen2.5 LoRA' : status?.chat_loaded ? 'Loaded' : 'Grounded'}
+                </div>
+                <div className="status-chip">
+                  <span className={`dot ${status?.math_loaded ? 'dot--on' : 'dot--idle'}`} />
+                  Math Model {status?.math_loaded ? 'Loaded' : 'Exact Kernel'}
+                </div>
+                <div className="status-chip">
+                  <span className={`dot ${status?.narrator_loaded ? 'dot--on' : 'dot--idle'}`} />
+                  Translator {status?.narrator_loaded ? 'Neural' : 'Exact'}
+                </div>
+              </div>
+
               <form onSubmit={handleLoadWeights} className="setup-form">
                 <label className="field-label">
-                  <span>Controller Brain Weights (.pt) — Domain & Hybrid Router</span>
+                  <span>Router Weights (.pt)</span>
                   <input
                     type="text"
                     value={ctrlInput}
                     onChange={e => setCtrlInput(e.target.value)}
-                    placeholder="e.g. checkpoints/controller_weights.pt"
+                    placeholder="checkpoints/controller_weights.pt"
                     className="field-input"
                   />
                 </label>
 
                 <label className="field-label">
-                  <span>Chat & Concept Tutor Weights (.pt) — Custom Conversation Brain</span>
+                  <span>Chat Model Weights (.pt)</span>
                   <input
                     type="text"
                     value={chatInput}
                     onChange={e => setChatInput(e.target.value)}
-                    placeholder="e.g. checkpoints/chat_weights.pt"
+                    placeholder="checkpoints/chat_weights.pt"
                     className="field-input"
                   />
                 </label>
 
                 <label className="field-label">
-                  <span>Math Brain Weights (.pt) — 20M CROPTransformer</span>
+                  <span>Math Brain Weights (.pt)</span>
                   <input
                     type="text"
                     value={mathInput}
                     onChange={e => setMathInput(e.target.value)}
-                    placeholder="e.g. checkpoints/latest.pt"
+                    placeholder="checkpoints/latest.pt"
                     className="field-input"
                   />
                 </label>
 
                 <label className="field-label">
-                  <span>Narrator Brain Weights (.pt) — English ↔ DSL Middleman</span>
+                  <span>Translator Weights (.pt)</span>
                   <input
                     type="text"
                     value={narInput}
                     onChange={e => setNarInput(e.target.value)}
-                    placeholder="e.g. checkpoints/narrator_weights.pt"
+                    placeholder="checkpoints/narrator_weights.pt"
                     className="field-input"
                   />
                 </label>
 
-                <button type="submit" className="primary-btn">Load Weights into Engine</button>
+                <button type="submit" className="primary-btn">Load Weights</button>
               </form>
 
               {setupMsg && <div className="alert-ok">{setupMsg}</div>}
               {setupErr && <div className="alert-err">{setupErr}</div>}
 
               <div className="detected-box">
-                <div className="detected-title">Auto-Detected Local Checkpoints (or run <code>crop train-all</code>)</div>
+                <div className="detected-title">Available Local Checkpoints</div>
                 {(status?.detected_checkpoints || []).length === 0 ? (
                   <div className="muted">
-                    No <code>.pt</code> files detected inside <code>checkpoints/</code> or <code>data/</code> yet.
-                    Download your unified checkpoints into <code>checkpoints/</code> (or run <code>crop train-all</code>) and restart!
+                    No checkpoint files detected inside <code>checkpoints/</code> yet.
                   </div>
                 ) : (
                   <div className="detected-list">
@@ -793,10 +787,10 @@ export default function App() {
                       <div key={p} className="detected-item">
                         <code>{p}</code>
                         <div className="detected-actions">
-                          <button type="button" onClick={() => setCtrlInput(p)}>Controller</button>
+                          <button type="button" onClick={() => setCtrlInput(p)}>Router</button>
                           <button type="button" onClick={() => setChatInput(p)}>Chat</button>
                           <button type="button" onClick={() => setMathInput(p)}>Math</button>
-                          <button type="button" onClick={() => setNarInput(p)}>Narrator</button>
+                          <button type="button" onClick={() => setNarInput(p)}>Translator</button>
                         </div>
                       </div>
                     ))}

@@ -156,6 +156,13 @@ def can_handle_general_math(query: str) -> bool:
     if any(
         kw in low
         for kw in (
+            "plot ",
+            "/plot ",
+            "graph y",
+            "graph f(",
+            "sketch ",
+            "draw y",
+            "table of ",
             "derivative",
             "partial derivative",
             "gradient of",
@@ -255,25 +262,51 @@ def _solve_matrix_query(query: str) -> dict[str, Any]:
         if M.rows != M.cols:
             raise ValueError("Eigenvalues require a square matrix.")
         evals = M.eigenvals()
-        parts = [f"{sympy.sstr(val)} (mult {mult})" for val, mult in evals.items()]
+        parts = [f"${sympy.latex(val)}$" + (f" (multiplicity {mult})" if mult > 1 else "") for val, mult in evals.items()]
         tex_parts = [f"{sympy.latex(val)}" + (f"^{{(\\times {mult})}}" if mult > 1 else "") for val, mult in evals.items()]
-        return {
+
+        widgets: list[dict[str, Any]] = []
+        numeric_vals: list[float] = []
+        all_real = True
+        for val, mult in evals.items():
+            try:
+                cval = complex(sympy.N(val, 15))
+                if abs(cval.imag) > 1e-9:
+                    all_real = False
+                    break
+                numeric_vals.extend([round(float(cval.real), 4)] * int(mult))
+            except (TypeError, ValueError):
+                all_real = False
+                break
+        if all_real and numeric_vals:
+            numeric_vals.sort(reverse=True)
+            widgets.append(
+                {
+                    "type": "spectrum_chart",
+                    "title": "Eigenvalue Spectrum",
+                    "values": numeric_vals,
+                }
+            )
+
+        res_dict: dict[str, Any] = {
             "status": "solved",
             "domain": "linear_algebra",
             "translator_source": "symbolic_kernel",
             "latex": rf"\operatorname{{spec}}\left({mat_tex}\right) = \left\{{{', '.join(tex_parts)}\right\}}",
             "spec_summary": f"Eigenvalues of {M.rows}x{M.cols} matrix",
             "explanation": (
-                f"Exact symbolic eigenvalues of matrix {M.tolist()}:\n"
-                f"  " + ", ".join(parts) + "\n"
-                "Verified directly from the characteristic polynomial det(A - lambda*I) = 0."
+                f"The exact eigenvalues of the {M.rows}×{M.cols} matrix are: {', '.join(parts)}.\n\n"
+                "Verified directly from the characteristic equation $\\det(A - \\lambda I) = 0$."
             ),
             "thought_steps": [
-                f"Parsed exact {M.rows}x{M.cols} matrix",
-                "Constructed characteristic polynomial det(A - lambda I)",
-                "Solved eigenvalues symbolically in SymPy",
+                f"Parsed exact {M.rows}×{M.cols} matrix",
+                "Constructed characteristic polynomial det(A - λI)",
+                "Solved eigenvalues symbolically",
             ],
         }
+        if widgets:
+            res_dict["widgets"] = widgets
+        return res_dict
 
     if "determinant" in low or re.search(r"\bdet\b", low):
         if M.rows != M.cols:
@@ -508,6 +541,193 @@ def _solve_number_theory(query: str) -> dict[str, Any] | None:
     return None
 
 
+def _sample_curve(
+    expr: sympy.Expr,
+    var: sympy.Symbol,
+    x_min: float,
+    x_max: float,
+    num_points: int = 180,
+) -> list[list[list[float]]]:
+    """Safely sample a univariate SymPy expression into discontinuity-split polyline segments."""
+    if x_max <= x_min or num_points < 8:
+        return []
+    xs = np.linspace(float(x_min), float(x_max), num_points)
+    try:
+        fn = sympy.lambdify(var, expr, modules=["numpy"])
+        raw_y = fn(xs)
+        if np.isscalar(raw_y):
+            ys = np.full_like(xs, complex(raw_y), dtype=np.complex128)
+        else:
+            ys = np.asarray(raw_y, dtype=np.complex128)
+            if ys.shape != xs.shape:
+                ys = np.broadcast_to(ys, xs.shape)
+    except (ZeroDivisionError, ValueError, TypeError, OverflowError, FloatingPointError, NameError):
+        ys = np.full_like(xs, np.nan + 0j, dtype=np.complex128)
+        for i, xv in enumerate(xs):
+            try:
+                val = complex(sympy.N(expr.subs(var, float(xv)), 12))
+                ys[i] = val
+            except (ZeroDivisionError, ValueError, TypeError, OverflowError):
+                ys[i] = np.nan + 0j
+
+    real_y = np.where(np.abs(ys.imag) < 1e-6, ys.real, np.nan)
+    finite_mask = np.isfinite(real_y) & (np.abs(real_y) <= 1e4)
+    valid_vals = real_y[finite_mask]
+    if valid_vals.size < 2:
+        return []
+
+    q10, q90 = np.percentile(valid_vals, [10, 90])
+    span = max(float(q90 - q10), 1.0)
+    jump_limit = max(25.0 * span, 200.0)
+
+    segments: list[list[list[float]]] = []
+    current: list[list[float]] = []
+    prev_y: float | None = None
+    for xv, yv, ok in zip(xs, real_y, finite_mask, strict=True):
+        if not ok:
+            if len(current) >= 2:
+                segments.append(current)
+            current = []
+            prev_y = None
+            continue
+        yf = float(yv)
+        if prev_y is not None and abs(yf - prev_y) > jump_limit:
+            if len(current) >= 2:
+                segments.append(current)
+            current = []
+        current.append([round(float(xv), 5), round(yf, 5)])
+        prev_y = yf
+    if len(current) >= 2:
+        segments.append(current)
+    return segments
+
+
+def _build_function_plot_widget(
+    title: str,
+    var: sympy.Symbol,
+    series_specs: list[tuple[str, sympy.Expr, bool]],
+    x_min: float,
+    x_max: float,
+    *,
+    shade_range: tuple[float, float] | None = None,
+    markers: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """Construct a serializable 2D function_plot widget payload."""
+    series_out: list[dict[str, Any]] = []
+    all_y: list[float] = []
+    for label, expr, dashed in series_specs:
+        segs = _sample_curve(expr, var, x_min, x_max)
+        if not segs:
+            continue
+        series_out.append({"label": label, "segments": segs, "dashed": bool(dashed)})
+        for seg in segs:
+            for _, py in seg:
+                all_y.append(py)
+
+    if not series_out or not all_y:
+        return None
+
+    arr_y = np.asarray(all_y, dtype=float)
+    y_lo, y_hi = float(np.percentile(arr_y, 2)), float(np.percentile(arr_y, 98))
+    if y_hi - y_lo < 1e-6:
+        y_lo -= 1.0
+        y_hi += 1.0
+    pad_y = max(0.15 * (y_hi - y_lo), 0.25)
+    y_min = round(y_lo - pad_y, 5)
+    y_max = round(y_hi + pad_y, 5)
+
+    for mk in markers or []:
+        if "y" in mk and np.isfinite(float(mk["y"])):
+            my = float(mk["y"])
+            y_min = min(y_min, round(my - 0.5, 5))
+            y_max = max(y_max, round(my + 0.5, 5))
+
+    return {
+        "type": "function_plot",
+        "title": title,
+        "x_label": var.name,
+        "y_label": "y",
+        "x_range": [round(float(x_min), 5), round(float(x_max), 5)],
+        "y_range": [float(y_min), float(y_max)],
+        "series": series_out,
+        "shade": (
+            {"series_index": 0, "x_min": round(float(shade_range[0]), 5), "x_max": round(float(shade_range[1]), 5)}
+            if shade_range is not None
+            else None
+        ),
+        "markers": list(markers or []),
+    }
+
+
+def _solve_plot(query: str) -> dict[str, Any] | None:
+    """Plot one or more algebraic/transcendental expressions interactively."""
+    raw = query.strip()
+    m = re.match(r"^(?:/plot|plot|graph|sketch|draw)\s+(.+)$", raw, flags=re.IGNORECASE)
+    if not m:
+        return None
+    body = m.group(1).strip().rstrip("?.!")
+    if any(hint in body.lower() for hint in _GRAPH_DOMAIN_HINTS):
+        return None
+
+    x_min, x_max = -6.0, 6.0
+    explicit_range = False
+    m_range = re.search(r"\s+(?:from|over|on)\s+(.+?)\s+to\s+(.+)$", body, flags=re.IGNORECASE)
+    if m_range:
+        try:
+            a_val = float(sympy.N(parse_sympy_expr(m_range.group(1)), 12))
+            b_val = float(sympy.N(parse_sympy_expr(m_range.group(2)), 12))
+            if np.isfinite(a_val) and np.isfinite(b_val) and abs(b_val - a_val) > 1e-6:
+                x_min, x_max = min(a_val, b_val), max(a_val, b_val)
+                explicit_range = True
+                body = body[: m_range.start()].strip()
+        except (DSLParseError, TypeError, ValueError):
+            pass
+
+    expr_parts = [p.strip() for p in body.split(",") if p.strip()]
+    parsed_exprs: list[sympy.Expr] = []
+    for part in expr_parts[:4]:
+        part_clean = re.sub(r"^(?:y|f\s*\(\s*[a-z]\s*\))\s*=\s*", "", part, flags=re.IGNORECASE).strip()
+        parsed_exprs.append(parse_sympy_expr(part_clean))
+
+    if not parsed_exprs:
+        return None
+
+    all_free = sorted({s for e in parsed_exprs for s in e.free_symbols}, key=lambda s: s.name)
+    var = _choose_primary_var(parsed_exprs[0]) if not all_free else all_free[0]
+    if not explicit_range and any(e.has(sympy.log) or (e.has(sympy.Pow) and "sqrt" in str(e)) for e in parsed_exprs):
+        x_min, x_max = 0.05, 10.0
+
+    series_specs = [(f"y = {e}", e, idx > 0) for idx, e in enumerate(parsed_exprs)]
+    widget = _build_function_plot_widget(
+        "Interactive Function Plot",
+        var,
+        series_specs,
+        x_min,
+        x_max,
+    )
+    if widget is None:
+        raise ValueError(f"Expression produced no real finite values on [{x_min}, {x_max}].")
+
+    tex_list = [rf"y = {sympy.latex(e)}" for e in parsed_exprs]
+    inline_desc = ", ".join(f"$y = {sympy.latex(e)}$" for e in parsed_exprs)
+    return {
+        "status": "solved",
+        "domain": "plotting",
+        "translator_source": "symbolic_kernel",
+        "latex": r",\quad ".join(tex_list),
+        "spec_summary": f"Plot of {', '.join(str(e) for e in parsed_exprs)} on [{x_min:g}, {x_max:g}]",
+        "explanation": (
+            f"Plotted {inline_desc} over ${var.name} \\in [{x_min:g}, {x_max:g}]$. "
+            "Move your cursor over the graph to inspect coordinates, or use zoom controls."
+        ),
+        "widgets": [widget],
+        "thought_steps": [
+            f"Parsed expression(s) in variable {var.name}",
+            f"Sampled real values across [{x_min:g}, {x_max:g}] with discontinuity detection",
+        ],
+    }
+
+
 def _solve_calculus(query: str) -> dict[str, Any] | None:
     low = query.strip()
 
@@ -554,15 +774,27 @@ def _solve_calculus(query: str) -> dict[str, Any] | None:
         expr = parse_sympy_expr(rhs_text)
         var = _choose_primary_var(expr, preferred=pref_var)
         deriv = sympy.simplify(sympy.diff(expr, var))
-        return {
+        widgets: list[dict[str, Any]] = []
+        if len(expr.free_symbols) <= 1:
+            x0, x1 = (0.05, 8.0) if (expr.has(sympy.log) or "sqrt" in str(expr)) else (-5.0, 5.0)
+            w_plot = _build_function_plot_widget(
+                f"Function & Derivative ({var.name})",
+                var,
+                [(f"f({var.name})", expr, False), (f"f'({var.name})", deriv, True)],
+                x0,
+                x1,
+            )
+            if w_plot is not None:
+                widgets.append(w_plot)
+        out: dict[str, Any] = {
             "status": "solved",
             "domain": "calculus",
             "translator_source": "symbolic_kernel",
             "latex": rf"\frac{{d}}{{d{sympy.latex(var)}}}\left({sympy.latex(expr)}\right) = {sympy.latex(deriv)}",
             "spec_summary": f"d/d{var.name}({expr}) = {deriv}",
             "explanation": (
-                f"Symbolic differentiation with respect to {var.name}:\n"
-                f"  d/d{var.name} ({expr}) = {deriv}"
+                f"Differentiating $f({sympy.latex(var)}) = {sympy.latex(expr)}$ with respect to ${sympy.latex(var)}$ gives "
+                f"$f'({sympy.latex(var)}) = {sympy.latex(deriv)}$."
             ),
             "thought_steps": [
                 f"Parsed expression f({var.name}) = {expr}",
@@ -570,6 +802,9 @@ def _solve_calculus(query: str) -> dict[str, Any] | None:
                 f"Simplified derivative to {deriv}",
             ],
         }
+        if widgets:
+            out["widgets"] = widgets
+        return out
 
     # Integral: "integral of <expr> [from a to b] [dx]" / "integrate <expr> ..."
     m_int = re.search(
@@ -601,20 +836,42 @@ def _solve_calculus(query: str) -> dict[str, Any] | None:
                     val_50dp = mpmath.nstr(mpmath.mpf(str(num_val)), 30)
             except (TypeError, ValueError):
                 val_50dp = ""
-            extra = f"\n50-digit numeric verification: {val_50dp}" if val_50dp else ""
-            return {
+            extra = f" (approximately {float(sympy.N(val, 10)):.6g}, verified to 50 digits)" if val_50dp else ""
+            widgets_int: list[dict[str, Any]] = []
+            try:
+                af = float(sympy.N(a_expr, 12))
+                bf = float(sympy.N(b_expr, 12))
+                if np.isfinite(af) and np.isfinite(bf) and af != bf and len(expr.free_symbols) <= 1:
+                    lo, hi = min(af, bf), max(af, bf)
+                    pad = max(0.5, 0.25 * (hi - lo))
+                    w_int = _build_function_plot_widget(
+                        f"Shaded Area on [{lo:g}, {hi:g}]",
+                        var,
+                        [(f"f({var.name})", expr, False)],
+                        lo - pad,
+                        hi + pad,
+                        shade_range=(lo, hi),
+                    )
+                    if w_int is not None:
+                        widgets_int.append(w_int)
+            except (TypeError, ValueError):
+                pass
+            out_def: dict[str, Any] = {
                 "status": "solved",
                 "domain": "calculus",
                 "translator_source": "symbolic_kernel",
                 "latex": rf"\int_{{{sympy.latex(a_expr)}}}^{{{sympy.latex(b_expr)}}} {sympy.latex(expr)} \, d{sympy.latex(var)} = {sympy.latex(val)}",
                 "spec_summary": f"Definite integral = {val}",
-                "explanation": f"Exact definite integral: {val}{extra}",
+                "explanation": f"The exact definite integral is ${sympy.latex(val)}${extra}.",
                 "thought_steps": [
                     f"Parsed integrand {expr} over [{a_expr}, {b_expr}]",
                     "Evaluated exact antiderivative & Fundamental Theorem of Calculus bounds",
                     "Cross-checked precision with mpmath",
                 ],
             }
+            if widgets_int:
+                out_def["widgets"] = widgets_int
+            return out_def
 
         m_dx = re.search(r"\s+d([a-z])$", body, flags=re.IGNORECASE)
         if m_dx:
@@ -627,15 +884,27 @@ def _solve_calculus(query: str) -> dict[str, Any] | None:
             raise ValueError(f"No elementary antiderivative found for {expr}.")
         if sympy.simplify(sympy.diff(anti, var) - expr) != 0:
             raise RuntimeError("Antiderivative failed differentiation verification check.")
-        return {
+        widgets_anti: list[dict[str, Any]] = []
+        if len(expr.free_symbols) <= 1:
+            x0, x1 = (0.05, 8.0) if (expr.has(sympy.log) or "sqrt" in str(expr)) else (-4.0, 4.0)
+            w_anti = _build_function_plot_widget(
+                f"Integrand vs Antiderivative ({var.name})",
+                var,
+                [(f"f({var.name})", expr, False), (f"F({var.name})", anti, True)],
+                x0,
+                x1,
+            )
+            if w_anti is not None:
+                widgets_anti.append(w_anti)
+        out_indef: dict[str, Any] = {
             "status": "solved",
             "domain": "calculus",
             "translator_source": "symbolic_kernel",
             "latex": rf"\int {sympy.latex(expr)} \, d{sympy.latex(var)} = {sympy.latex(anti)} + C",
             "spec_summary": f"Integral = {anti} + C",
             "explanation": (
-                f"Indefinite integral: {anti} + C\n"
-                f"Verified independently: d/d{var.name}({anti}) = {expr}."
+                f"The antiderivative is ${sympy.latex(anti)} + C$.\n\n"
+                f"Differentiating back confirms $\\frac{{d}}{{d{sympy.latex(var)}}}({sympy.latex(anti)}) = {sympy.latex(expr)}$."
             ),
             "thought_steps": [
                 f"Parsed integrand {expr} in variable {var.name}",
@@ -643,6 +912,9 @@ def _solve_calculus(query: str) -> dict[str, Any] | None:
                 "Independently verified d/d" + var.name + "(F) - f = 0",
             ],
         }
+        if widgets_anti:
+            out_indef["widgets"] = widgets_anti
+        return out_indef
 
     # Limit: "limit of <expr> as <var> -> <pt>"
     m_lim = re.search(
@@ -655,18 +927,38 @@ def _solve_calculus(query: str) -> dict[str, Any] | None:
         var_sym = _choose_primary_var(expr, preferred=m_lim.group(2).lower())
         pt = parse_sympy_expr(m_lim.group(3))
         lim_val = sympy.limit(expr, var_sym, pt)
-        return {
+        widgets_lim: list[dict[str, Any]] = []
+        try:
+            pf = float(sympy.N(pt, 12))
+            lf = float(sympy.N(lim_val, 12))
+            if np.isfinite(pf) and np.isfinite(lf) and len(expr.free_symbols) <= 1:
+                w_lim = _build_function_plot_widget(
+                    f"Behavior near {var_sym.name} = {pf:g}",
+                    var_sym,
+                    [(f"f({var_sym.name})", expr, False)],
+                    pf - 3.0,
+                    pf + 3.0,
+                    markers=[{"x": round(pf, 5), "y": round(lf, 5), "label": f"limit = {lf:g}"}],
+                )
+                if w_lim is not None:
+                    widgets_lim.append(w_lim)
+        except (TypeError, ValueError):
+            pass
+        out_lim: dict[str, Any] = {
             "status": "solved",
             "domain": "calculus",
             "translator_source": "symbolic_kernel",
             "latex": rf"\lim_{{{sympy.latex(var_sym)} \to {sympy.latex(pt)}}} {sympy.latex(expr)} = {sympy.latex(lim_val)}",
             "spec_summary": f"Limit = {lim_val}",
-            "explanation": f"Exact symbolic limit as {var_sym.name} -> {pt}: {lim_val}.",
+            "explanation": f"As ${sympy.latex(var_sym)} \\to {sympy.latex(pt)}$, the exact limit is ${sympy.latex(lim_val)}$.",
             "thought_steps": [
                 f"Parsed expression {expr} and limit point {var_sym.name} -> {pt}",
                 "Evaluated exact symbolic limit via series/Gruntz algorithm",
             ],
         }
+        if widgets_lim:
+            out_lim["widgets"] = widgets_lim
+        return out_lim
 
     # Taylor / Maclaurin series
     m_ser = re.search(r"(?:taylor|maclaurin)?\s*series\s+(?:of|for)\s+(.+)", low, flags=re.IGNORECASE)
@@ -674,15 +966,30 @@ def _solve_calculus(query: str) -> dict[str, Any] | None:
         expr = parse_sympy_expr(m_ser.group(1))
         var = _choose_primary_var(expr)
         ser = sympy.series(expr, var, 0, 6)
-        return {
+        poly = ser.removeO()
+        widgets_ser: list[dict[str, Any]] = []
+        if len(expr.free_symbols) <= 1:
+            w_ser = _build_function_plot_widget(
+                "Function vs 5th-Order Maclaurin Approximation",
+                var,
+                [(f"f({var.name})", expr, False), ("Taylor poly", poly, True)],
+                -3.0,
+                3.0,
+            )
+            if w_ser is not None:
+                widgets_ser.append(w_ser)
+        out_ser: dict[str, Any] = {
             "status": "solved",
             "domain": "calculus",
             "translator_source": "symbolic_kernel",
             "latex": rf"{sympy.latex(expr)} = {sympy.latex(ser)}",
             "spec_summary": f"Maclaurin expansion of {expr}",
-            "explanation": f"Taylor/Maclaurin expansion around {var.name} = 0:\n  {ser}",
+            "explanation": f"Taylor expansion of ${sympy.latex(expr)}$ around ${sympy.latex(var)} = 0$: ${sympy.latex(ser)}$.",
             "thought_steps": [f"Computed 6th-order symbolic series around {var.name} = 0"],
         }
+        if widgets_ser:
+            out_ser["widgets"] = widgets_ser
+        return out_ser
 
     return None
 
@@ -853,7 +1160,34 @@ def _solve_algebra(query: str) -> dict[str, Any] | None:
                 verified_roots.append(r)
         roots_tex = ", ".join(sympy.latex(r) for r in verified_roots)
         roots_txt = ", ".join(str(r) for r in verified_roots)
-        return {
+        widgets_alg: list[dict[str, Any]] = []
+        if len(diff_expr.free_symbols) <= 1:
+            real_roots: list[tuple[float, str]] = []
+            for r in verified_roots:
+                try:
+                    rv = complex(sympy.N(r, 12))
+                    if abs(rv.imag) < 1e-8 and np.isfinite(rv.real):
+                        real_roots.append((float(rv.real), f"{var.name} = {r}"))
+                except (TypeError, ValueError):
+                    pass
+            if real_roots:
+                xs = [pt for pt, _ in real_roots]
+                span = max(max(xs) - min(xs), 2.0)
+                x0, x1 = min(xs) - 0.6 * span, max(xs) + 0.6 * span
+            else:
+                x0, x1 = -5.0, 5.0
+            markers_alg = [{"x": round(pt, 5), "y": 0.0, "label": lbl} for pt, lbl in real_roots]
+            w_alg = _build_function_plot_widget(
+                f"Roots of {lhs - rhs} = 0",
+                var,
+                [(f"y = {diff_expr}", diff_expr, False)],
+                x0,
+                x1,
+                markers=markers_alg,
+            )
+            if w_alg is not None:
+                widgets_alg.append(w_alg)
+        out_alg: dict[str, Any] = {
             "status": "solved",
             "domain": "algebra",
             "translator_source": "symbolic_kernel",
@@ -861,8 +1195,9 @@ def _solve_algebra(query: str) -> dict[str, Any] | None:
             "spec_summary": f"{var.name} in {{{roots_txt}}}",
             "verified_roots": [str(r) for r in verified_roots],
             "explanation": (
-                f"Solved {lhs} = {rhs} for {var.name}: {var.name} in {{{roots_txt}}}.\n"
-                "Independently verified by substituting every root back into the equation (residual = 0)."
+                f"Solving ${sympy.latex(lhs)} = {sympy.latex(rhs)}$ for ${sympy.latex(var)}$ gives "
+                f"${sympy.latex(var)} \\in \\{{{roots_tex}\\}}$.\n\n"
+                "Every solution checks out with zero residual when substituted back."
             ),
             "thought_steps": [
                 f"Parsed equation {lhs} = {rhs}",
@@ -870,6 +1205,9 @@ def _solve_algebra(query: str) -> dict[str, Any] | None:
                 "Substituted every root back to verify zero residual",
             ],
         }
+        if widgets_alg:
+            out_alg["widgets"] = widgets_alg
+        return out_alg
 
     for op_name, fn in (("factor", sympy.factor), ("expand", sympy.expand), ("simplify", sympy.simplify)):
         m_op = re.search(rf"^{op_name}\s+(.+)$", low, flags=re.IGNORECASE)
@@ -1149,26 +1487,64 @@ def _solve_real_inequality(query: str) -> dict[str, Any] | None:
 
     proof_reason = _try_prove_gap_nonnegative(gap, pos_vars, nonneg_vars)
     rel_tex = r"\le" if rel == "LEQ" else "<"
+    vars_ineq = sorted((rhs - lhs).free_symbols, key=lambda s: s.name)
+
+    def _ineq_plot(witness_map: dict[str, float] | None = None) -> list[dict[str, Any]]:
+        if len(vars_ineq) != 1:
+            return []
+        v = vars_ineq[0]
+        if witness_map and v.name in witness_map:
+            xw = float(witness_map[v.name])
+            lo = 0.05 if (v.name in pos_vars or v.name in nonneg_vars) and xw > 0.05 else xw - 2.5
+            hi = max(xw + 2.5, lo + 3.0)
+            markers: list[dict[str, Any]] = []
+            try:
+                yw = float(sympy.N(lhs.subs(v, xw), 12))
+                if np.isfinite(yw):
+                    markers.append({"x": round(xw, 5), "y": round(yw, 5), "label": f"counterexample {v.name}={xw:g}"})
+            except (TypeError, ValueError):
+                pass
+        else:
+            lo = 0.1 if (v.name in pos_vars or v.name in nonneg_vars) else -3.5
+            hi = 5.0 if lo >= 0 else 3.5
+            markers = []
+        w = _build_function_plot_widget(
+            "Left Side vs Right Side Comparison",
+            v,
+            [("Left side", lhs, False), ("Right side", rhs, True)],
+            lo,
+            hi,
+            markers=markers,
+        )
+        return [w] if w is not None else []
+
     if proof_reason is not None and rel == "LEQ":
-        return {
+        res_proved: dict[str, Any] = {
             "status": "proved",
             "domain": "real_analysis",
             "translator_source": "symbolic_kernel",
             "latex": rf"{sympy.latex(lhs)} {rel_tex} {sympy.latex(rhs)}",
             "spec_summary": f"Proved {lhs} <= {rhs}",
-            "explanation": f"PROVED TRUE.\n{proof_reason}\nGap RHS - LHS = {sympy.simplify(gap)} >= 0. QED.",
+            "explanation": (
+                f"Proved true for all values in the domain.\n\n{proof_reason}\n\n"
+                f"The difference ${sympy.latex(sympy.simplify(gap))} \\ge 0$ everywhere. QED."
+            ),
             "thought_steps": [
                 f"Parsed real inequality {lhs} <= {rhs}",
                 "Formed non-negativity gap D = RHS - LHS",
                 proof_reason,
             ],
         }
+        w_list = _ineq_plot()
+        if w_list:
+            res_proved["widgets"] = w_list
+        return res_proved
 
     refuted = _refute_real_inequality_50dp(lhs, rhs, pos_vars, nonneg_vars)
     if refuted is not None:
         witness, margin_50dp = refuted
         w_str = ", ".join(f"{k} = {v}" for k, v in witness.items())
-        return {
+        res_disproved: dict[str, Any] = {
             "status": "disproved",
             "domain": "real_analysis",
             "translator_source": "symbolic_kernel",
@@ -1177,8 +1553,8 @@ def _solve_real_inequality(query: str) -> dict[str, Any] | None:
             "witness": w_str,
             "margin_50dp": margin_50dp,
             "explanation": (
-                f"DISPROVED (FALSE) at {w_str}.\n"
-                f"Verified 50-digit violation margin (LHS - RHS): {margin_50dp}."
+                f"Disproved: this inequality fails at ${w_str}$, where the left side exceeds the right side "
+                f"(verified to 50 decimal places)."
             ),
             "thought_steps": [
                 f"Parsed real inequality {lhs} {rel_tex} {rhs}",
@@ -1186,16 +1562,20 @@ def _solve_real_inequality(query: str) -> dict[str, Any] | None:
                 "Re-verified LHS - RHS > 0 at 50-digit mpmath precision",
             ],
         }
+        w_list = _ineq_plot(witness)
+        if w_list:
+            res_disproved["widgets"] = w_list
+        return res_disproved
 
-    return {
+    res_unbroken: dict[str, Any] = {
         "status": "unbroken",
         "domain": "real_analysis",
         "translator_source": "symbolic_kernel",
         "latex": rf"{sympy.latex(lhs)} {rel_tex} {sympy.latex(rhs)}",
         "spec_summary": f"Unbroken claim: {lhs} {rel_tex} {rhs}",
         "explanation": (
-            f"UNBROKEN: Tested domain grid and numeric minimization without finding a counterexample, "
-            f"and could not automatically close a formal proof for {lhs} <= {rhs}."
+            f"No counterexample was found across the domain search, though an automatic closed-form proof "
+            f"was not closed for ${sympy.latex(lhs)} \\le {sympy.latex(rhs)}$."
         ),
         "thought_steps": [
             f"Parsed real inequality {lhs} {rel_tex} {rhs}",
@@ -1203,6 +1583,10 @@ def _solve_real_inequality(query: str) -> dict[str, Any] | None:
             "Searched domain with optimizer & 50-digit mpmath check (unbroken)",
         ],
     }
+    w_list = _ineq_plot()
+    if w_list:
+        res_unbroken["widgets"] = w_list
+    return res_unbroken
 
 
 def solve_general_math(query: str) -> dict[str, Any]:
@@ -1211,6 +1595,10 @@ def solve_general_math(query: str) -> dict[str, Any]:
 
     if re.search(r"\[\s*\[.+\]\s*\]", low):
         return _solve_matrix_query(query)
+
+    plot_res = _solve_plot(query)
+    if plot_res is not None:
+        return plot_res
 
     ode_res = _solve_ode(query)
     if ode_res is not None:
