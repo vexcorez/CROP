@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from src.audit.verify_all import verify_discoveries
+from src.chat.identity import match_identity_or_guard
 from src.chat.knowledge import lookup_concept
 from src.chat.model import ChatBrain
 from src.controller.model import ControllerNet, ControllerTokenizer
@@ -138,6 +139,9 @@ class ControllerRouter:
 
         if low.startswith(("/conjecture", "/audit", "/prove", "/disprove")):
             return "GRAPH_MATH", "deterministic_guard", raw, "default"
+
+        if match_identity_or_guard(raw) is not None:
+            return "CHAT", "identity_guard", raw, "default"
 
         cleaned, tone = extract_math_claim(raw)
         has_wrapper = cleaned.lower().rstrip("?.!") != raw.lower().rstrip("?.!") and len(cleaned) >= 4

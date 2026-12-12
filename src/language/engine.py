@@ -10,16 +10,15 @@ from typing import Any
 
 import torch
 
+from src.chat.identity import (
+    build_conversational_system_prompt,
+    match_identity_or_guard,
+    sanitize_chat_output,
+)
 from src.chat.knowledge import ConceptEntry, lookup_concept
 from src.chat.model import ChatBrain, ChatBrainTransformer, ChatTokenizer
 from src.language.dataset import CROP_SYSTEM_PROMPT
 from src.language.train_lora import DEFAULT_BASE_MODEL
-
-_CONVERSATIONAL_SYSTEM_PROMPT = (
-    "You are CROP AI, a friendly, concise math and reasoning assistant. Chat naturally and warmly "
-    "with the user, remember the conversation context, and never invent mathematical proofs or "
-    "calculations—if they ask a math question, encourage or let the verification kernel solve it."
-)
 
 
 def check_narration_consistent(narration: str, receipt: dict[str, Any]) -> bool:
@@ -120,7 +119,7 @@ class LocalLanguageBrain(ChatBrain):
         tok = self._hf_tokenizer
         mdl = self._hf_model
         assert tok is not None and mdl is not None
-        sys_prompt = _CONVERSATIONAL_SYSTEM_PROMPT if conversational else CROP_SYSTEM_PROMPT
+        sys_prompt = build_conversational_system_prompt() if conversational else CROP_SYSTEM_PROMPT
         msgs: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
         if history:
             for turn in history[-6:]:
@@ -149,7 +148,22 @@ class LocalLanguageBrain(ChatBrain):
         return text or None
 
     def respond_chat(self, query: str, history: list[dict[str, str]] | None = None) -> dict[str, Any]:
-        """Use Qwen2.5-0.5B for natural context-aware chat when loaded, otherwise ChatBrain fallback."""
+        """Use CROP identity guard first, then Qwen2.5-0.5B sanitized chat, then ChatBrain fallback."""
+        guarded = match_identity_or_guard(query)
+        if guarded is not None:
+            return {
+                "status": "chat",
+                "domain": "conversation",
+                "translator_source": "identity_guard",
+                "latex": "",
+                "spec_summary": "CROP Identity & Policy",
+                "explanation": guarded["reply"],
+                "thought_steps": [
+                    "Matched CROP identity and confidentiality policy",
+                    "Returned verified response directly",
+                ],
+            }
+
         reply = self._generate_hf(
             query,
             max_tokens=110,
@@ -157,17 +171,18 @@ class LocalLanguageBrain(ChatBrain):
             use_adapter=False,
             conversational=True,
         )
-        if reply:
+        safe_reply = sanitize_chat_output(reply) if reply else None
+        if safe_reply:
             return {
                 "status": "chat",
                 "domain": "conversation",
                 "translator_source": "lora_language",
                 "latex": "",
-                "spec_summary": "Conversational Assistant (Qwen2.5-0.5B)",
-                "explanation": reply,
+                "spec_summary": "Conversational Assistant",
+                "explanation": safe_reply,
                 "thought_steps": [
                     "Identified conversational message",
-                    "Generated natural response with Qwen2.5-0.5B Language Brain",
+                    "Verified reply against CROP identity & confidentiality policy",
                 ],
             }
         return super().respond_chat(query, history=history)

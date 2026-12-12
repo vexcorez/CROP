@@ -11,6 +11,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
+from src.chat.identity import match_identity_or_guard
 from src.chat.knowledge import MATH_CONCEPTS, ConceptEntry, lookup_concept
 
 _CHAT_SPECIAL: tuple[str, ...] = (
@@ -301,7 +302,22 @@ class ChatBrain:
         return decoded if len(decoded) >= 8 else None
 
     def respond_chat(self, query: str, history: list[dict[str, str]] | None = None) -> dict[str, Any]:
-        """Handle greetings, small talk, and CROP capability questions without fabricating math."""
+        """Handle greetings, small talk, and CROP identity rules without fabricating math."""
+        guarded = match_identity_or_guard(query)
+        if guarded is not None:
+            return {
+                "status": "chat",
+                "domain": "conversation",
+                "translator_source": "identity_guard",
+                "latex": "",
+                "spec_summary": "CROP Identity & Policy",
+                "explanation": guarded["reply"],
+                "thought_steps": [
+                    "Matched CROP identity and confidentiality policy",
+                    "Returned verified response directly",
+                ],
+            }
+
         low = query.lower().strip()
         mode = "neural_chat" if self.model is not None else "grounded_chat"
         neural_draft = self._neural_phrase(low, "<TASK_CHAT>")
@@ -311,26 +327,20 @@ class ChatBrain:
                 "Doing great, thanks for asking! How's your math or research going today? "
                 "Drop an equation, function to plot, or graph-theory statement anytime."
             )
-        elif any(w in low for w in ("who are you", "what are you", "your name")):
-            msg = (
-                "I'm CROP AI — a modular neuro-symbolic math assistant. I pair a neural language and proof router "
-                "with exact SymPy + 50-digit verification so answers are never guessed."
-            )
         elif any(w in low for w in ("what's up", "whats up", "sup")):
-            msg = "All systems ready! Got a function to plot, an integral to compute, or a conjecture to test?"
+            msg = "All good here! Got a function to plot, an integral to solve, or a conjecture to test?"
         elif any(w in low for w in ("bye", "goodbye", "see ya", "goodnight")):
-            msg = "See you later! Reach back out anytime you want to explore or verify math."
+            msg = "See you later! Reach back out anytime you want to explore or test math."
         elif any(w in low for w in ("thank", "thx", "awesome", "cool", "nice")):
             msg = (
-                "Glad to help! Feel free to test another theorem, plot a curve, or click `/conjecture` to invent new bounds."
+                "Glad to help! Feel free to test another theorem, plot a curve, or click `/conjecture` to explore new bounds."
             )
         elif any(w in low for w in ("help", "what can you do", "commands", "how to use", "examples")):
             msg = (
-                "I'm CROP AI — a math and reasoning assistant backed by exact symbolic verification.\n\n"
-                "Here are a few things you can ask me:\n"
+                "I'm CROP — a friendly math and reasoning research model. Here are a few things you can try:\n\n"
                 "• Plot any function interactively (e.g. `plot sin(x) * exp(-x/5) from 0 to 12`)\n"
                 "• Solve equations, derivatives, integrals, limits, and matrices (e.g. `integral of sin(x) from 0 to pi`)\n"
-                "• Prove or disprove graph-theory statements with 50-digit verification\n"
+                "• Prove or disprove graph-theory statements with 50-digit precision\n"
                 "• Prove or disprove real inequalities (e.g. `For all real x > 0, is x + 1/x >= 2?`)\n"
                 "• Explain mathematical theorems (`What is Mantel's theorem?`)"
             )
@@ -338,7 +348,7 @@ class ChatBrain:
             greet = (
                 neural_draft
                 if (neural_draft and "crop" in neural_draft.lower() and not history)
-                else "Hey there! I'm CROP AI — ask me any math question, plot a function, or test a theorem."
+                else "Hey there! I'm CROP — ask me any math question, plot a function, or test a theorem."
             )
             msg = (
                 f"{greet}\n\n"
