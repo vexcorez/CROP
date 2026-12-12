@@ -1,0 +1,81 @@
+"""Unit and firewall tests for custom ControllerNet, ChatBrainTransformer, and ControllerRouter."""
+
+from __future__ import annotations
+
+import torch
+
+from src.chat.model import ChatBrain, ChatBrainTransformer, ChatConfig, ChatTokenizer
+from src.controller.model import (
+    ROUTE_LABELS,
+    ControllerConfig,
+    ControllerNet,
+    ControllerTokenizer,
+)
+from src.controller.router import ControllerRouter
+
+
+def test_controller_and_chat_models_bf16() -> None:
+    """Verify forward/backward pass and bfloat16 compatibility for custom Controller & Chat brains."""
+    torch.manual_seed(42)
+    c_tok = ControllerTokenizer()
+    ctrl = ControllerNet(ControllerConfig(vocab_size=c_tok.vocab_size))
+    max_l = max(len(c_tok.encode("hello crop")), len(c_tok.encode("derivative of x^2")))
+    pad_x = torch.zeros((2, max_l), dtype=torch.long)
+    for idx, txt in enumerate(["hello crop", "derivative of x^2"]):
+        ids = c_tok.encode(txt)
+        pad_x[idx, : len(ids)] = torch.tensor(ids, dtype=torch.long)
+    y = torch.tensor([0, 3], dtype=torch.long)
+    with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        loss = ctrl.compute_loss(pad_x, y)
+    assert torch.isfinite(loss)
+    loss.backward()
+    pred_label, conf = ctrl.predict("hello", c_tok)
+    assert pred_label in ROUTE_LABELS
+    assert 0.0 <= conf <= 1.0
+
+    ch_tok = ChatTokenizer()
+    chat = ChatBrainTransformer(ChatConfig(vocab_size=ch_tok.vocab_size))
+    s_ids = ch_tok.encode("what is spectral radius", task_token="<TASK_CONCEPT>")
+    t_ids = ch_tok.encode("Largest adjacency eigenvalue of a graph.", task_token=None)
+    with torch.amp.autocast("cpu", dtype=torch.bfloat16):
+        ch_loss = chat.compute_loss(
+            torch.tensor([s_ids], dtype=torch.long),
+            torch.tensor([t_ids], dtype=torch.long),
+        )
+    assert torch.isfinite(ch_loss)
+    ch_loss.backward()
+    assert chat.count_parameters() > 100_000
+
+
+def test_router_chat_concept_math_hybrid_and_firewall() -> None:
+    """Verify zero-hallucination routing across CHAT, CONCEPT, GRAPH_MATH, GENERAL_MATH, HYBRID, OUT_OF_SCOPE."""
+    router = ControllerRouter(chat_brain=ChatBrain())
+
+    r_chat = router.handle("Hello!")
+    assert r_chat["route"] == "CHAT"
+    assert r_chat["status"] == "chat"
+
+    r_concept = router.handle("What is Mantel's theorem?")
+    assert r_concept["route"] == "CONCEPT"
+    assert r_concept["status"] == "concept"
+    assert "try_prompt" in r_concept
+
+    r_calc = router.handle("derivative of x^3 * sin(x)")
+    assert r_calc["route"] == "GENERAL_MATH"
+    assert r_calc["status"] == "solved"
+
+    r_hybrid_graph = router.handle(
+        "Hey CROP, I'm studying for an exam — is the spectral radius always at most the square root of the edges? Explain it simply!"
+    )
+    assert r_hybrid_graph["route"] == "HYBRID"
+    assert r_hybrid_graph["status"] == "disproved"
+    assert r_hybrid_graph["graph6"] in {"Bw", "C~"}
+    assert float(r_hybrid_graph["margin_50dp"]) > 1e-9
+
+    r_hybrid_calc = router.handle("Hi! Quick homework check: derivative of x^2 * exp(x) please explain simply")
+    assert r_hybrid_calc["route"] == "HYBRID"
+    assert r_hybrid_calc["status"] == "solved"
+
+    r_oos = router.handle("Please prove the Riemann Hypothesis")
+    assert r_oos["route"] == "OUT_OF_SCOPE"
+    assert r_oos["status"] == "out_of_scope"

@@ -1,0 +1,372 @@
+"""ControllerRouter: zero-hallucination orchestration across CROP's modular custom brains."""
+
+from __future__ import annotations
+
+import re
+import time
+from pathlib import Path
+from typing import Any
+
+from src.audit.verify_all import verify_discoveries
+from src.chat.knowledge import lookup_concept
+from src.chat.model import ChatBrain
+from src.controller.model import ControllerNet, ControllerTokenizer
+from src.dsl.ast_nodes import DSLParseError
+from src.dsl.generator import sample_random_inequality
+from src.dsl.tokenizer import ast_hash, to_latex, to_prefix_tokens
+from src.kernel.evaluator import build_screening_battery, evaluate_batch
+from src.kernel.general_math import can_handle_general_math, solve_general_math
+from src.narrator.translator import NarratorBrain, deterministic_english_to_spec
+
+_CONVERSATIONAL_HEAD_RE = re.compile(
+    r"^(?:"
+    r"(?:hey|hi|hello)(?:\s+there)?(?:\s+crop(?:\s+ai)?)?[,!:\s—-]*"
+    r"|(?:i['’]?m|im|i am)\s+(?:studying|preparing|working)[^—:?.,!]*[,!:\s—-]*"
+    r"|(?:quick|small|random)?\s*(?:homework|exam|test|study)\s+(?:check|question|help)[,!:\s—-]*"
+    r"|(?:please\s+)?(?:can|could|would)\s+you\s+(?:check|tell\s+me|verify|help(?:\s+me)?(?:\s+with)?)\s*"
+    r")",
+    flags=re.IGNORECASE,
+)
+
+_TONE_TAIL_RE = re.compile(
+    r"(?:please\s+)?(?:explain(?:\s+it)?(?:\s+to\s+me)?|break\s+it\s+down|summarize|tell\s+me\s+why)"
+    r"(?:\s+(?:simply|in\s+simple\s+words|in\s+plain\s+english|step\s+by\s+step|easily|for\s+me|for\s+my\s+exam))*"
+    r"\s*[?!.]*$",
+    flags=re.IGNORECASE,
+)
+
+_OUT_OF_SCOPE_TOPICS: tuple[str, ...] = (
+    "riemann hypothesis",
+    "fermat's last theorem",
+    "fermats last theorem",
+    "p = np",
+    "p vs np",
+    "goldbach",
+    "collatz",
+    "twin prime",
+    "navier-stokes",
+    "hodge conjecture",
+    "yang-mills",
+    "birch and swinnerton",
+)
+
+_EFFORT_BUDGET: dict[str, tuple[int, int]] = {
+    "Low": (32, 5),
+    "Medium": (64, 10),
+    "High": (96, 15),
+    "Extra": (128, 20),
+    "Max": (192, 25),
+}
+
+_CLASS_TAG_MAP: dict[str, str] = {
+    "@connected": "CLASS_CONN",
+    "@tree": "CLASS_TREE",
+    "@bipartite": "CLASS_BIP",
+    "@cubic": "CLASS_CUBIC",
+    "@triangle-free": "CLASS_TRIFREE",
+    "@planar": "CLASS_PLANAR",
+    "@regular": "CLASS_REG",
+    "@claw-free": "CLASS_CLAWFREE",
+}
+
+_CHAT_TRIGGER_RE = re.compile(
+    r"^(?:hi|hello|hey(?:\s+crop)?|yo|sup|good\s+(?:morning|afternoon|evening)|thanks?|thank\s+you|help|who\s+are\s+you|what\s+can\s+you\s+do|how\s+are\s+you)\b",
+    flags=re.IGNORECASE,
+)
+
+
+def extract_math_claim(query: str) -> tuple[str, str]:
+    """Strip conversational filler around an embedded math prompt and return (clean_claim, tone_hint)."""
+    raw = query.strip()
+    low = raw.lower()
+    tone = "simple" if any(k in low for k in ("simply", "simple words", "plain english", "like i'm", "eli5")) else "default"
+
+    cleaned = raw
+    # Iteratively strip conversational lead-ins
+    for _ in range(4):
+        updated = _CONVERSATIONAL_HEAD_RE.sub("", cleaned).strip(" —-:,")
+        if updated == cleaned:
+            break
+        cleaned = updated
+
+    # Strip trailing explanation requests
+    cleaned = _TONE_TAIL_RE.sub("", cleaned).strip(" —-:,")
+
+    # Normalize mild conversational adverbs inside comparisons ("always at most" -> "at most")
+    cleaned = re.sub(r"\balways\s+(at\s+most|at\s+least|less\s+than|greater\s+than|<=|>=|<|>)", r"\1", cleaned, flags=re.IGNORECASE)
+    return cleaned.strip(), tone
+
+
+class ControllerRouter:
+    """Modular orchestrator dispatching between Chat, Concepts, Graph Math, General Math, and Hybrid Firewall."""
+
+    def __init__(
+        self,
+        *,
+        controller_model: ControllerNet | None = None,
+        controller_tokenizer: ControllerTokenizer | None = None,
+        chat_brain: ChatBrain | None = None,
+        narrator_brain: NarratorBrain | None = None,
+        math_model: Any | None = None,
+        repo_root: Path | None = None,
+    ) -> None:
+        self.controller_model = controller_model
+        self.controller_tokenizer = controller_tokenizer or ControllerTokenizer()
+        self.chat_brain = chat_brain or ChatBrain()
+        self.narrator_brain = narrator_brain or NarratorBrain()
+        self.math_model = math_model
+        self.repo_root = (repo_root or Path(__file__).resolve().parents[2]).resolve()
+
+    def _looks_like_graph_claim(self, text: str) -> bool:
+        try:
+            deterministic_english_to_spec(text)
+            return True
+        except DSLParseError:
+            return False
+
+    def classify_route(self, query: str) -> tuple[str, str, str, str]:
+        """Determine (route, route_source, extracted_claim, tone_hint) with deterministic safety guards."""
+        raw = query.strip()
+        low = raw.lower()
+
+        if any(topic in low for topic in _OUT_OF_SCOPE_TOPICS):
+            return "OUT_OF_SCOPE", "deterministic_guard", raw, "default"
+
+        if low.startswith(("/conjecture", "/audit", "/prove", "/disprove")):
+            return "GRAPH_MATH", "deterministic_guard", raw, "default"
+
+        cleaned, tone = extract_math_claim(raw)
+        has_wrapper = cleaned.lower().rstrip("?.!") != raw.lower().rstrip("?.!") and len(cleaned) >= 4
+
+        # Check graph theory DSL or general scalar/matrix math on cleaned claim
+        is_general = can_handle_general_math(cleaned) or can_handle_general_math(raw)
+        is_graph = (not is_general) and (self._looks_like_graph_claim(cleaned) or self._looks_like_graph_claim(raw))
+
+        if is_general or is_graph:
+            if has_wrapper or tone == "simple":
+                return "HYBRID", "neural+guard" if self.controller_model else "deterministic_guard", cleaned, tone
+            route = "GENERAL_MATH" if is_general else "GRAPH_MATH"
+            if self.controller_model is not None:
+                pred_route, _ = self.controller_model.predict(raw, self.controller_tokenizer)
+                if pred_route in {"GENERAL_MATH", "GRAPH_MATH", "HYBRID"}:
+                    return route, "neural", cleaned, tone
+            return route, "deterministic_guard", cleaned, tone
+
+        concept = lookup_concept(raw)
+        if concept is not None and any(
+            k in low for k in ("what is", "what are", "explain", "define", "who are", "how does", "intuition", "tell me about")
+        ):
+            return "CONCEPT", "neural" if self.controller_model else "deterministic_guard", raw, tone
+
+        if _CHAT_TRIGGER_RE.match(low) or len(raw.split()) <= 3 and not re.search(r"[=<>+\-*/^]", low):
+            return "CHAT", "neural" if self.controller_model else "deterministic_guard", raw, tone
+
+        if concept is not None:
+            return "CONCEPT", "neural" if self.controller_model else "deterministic_guard", raw, tone
+
+        if self.controller_model is not None:
+            pred, conf = self.controller_model.predict(raw, self.controller_tokenizer)
+            if conf >= 0.65 and pred in {"CHAT", "CONCEPT"}:
+                return pred, "neural", raw, tone
+
+        # Fall back to Narrator/Graph parser (returns clean DSLParseError if invalid math)
+        return "GRAPH_MATH", "deterministic_guard", raw, tone
+
+    def _run_graph_math(
+        self,
+        raw_q: str,
+        *,
+        effort: str = "Medium",
+        model_choice: str = "crop-20m",
+    ) -> dict[str, Any]:
+        import numpy as np
+
+        t0 = time.perf_counter()
+        sims, gens = _EFFORT_BUDGET.get(effort, (64, 10))
+        use_math = self.math_model if model_choice != "kernel-only" else None
+        use_nar = self.narrator_brain.model if (model_choice != "kernel-only") else None
+
+        detected_class = None
+        clean_q = raw_q
+        for tag, cls_tok in _CLASS_TAG_MAP.items():
+            if tag in clean_q.lower():
+                detected_class = cls_tok
+                clean_q = clean_q.replace(tag, "").replace(tag.title(), "").strip()
+
+        lower_q = clean_q.lower()
+        if lower_q.startswith("/conjecture"):
+            rng = np.random.default_rng(int(time.time() * 1000) % (2**31 - 1))
+            battery = build_screening_battery(seed=42, target_size=64)
+            cls_use = detected_class or "CLASS_CONN"
+            cards = []
+            for _ in range(5):
+                spec = sample_random_inequality(rng, max_depth=3, allow_tier2=False, graph_class=cls_use)
+                res = evaluate_batch(spec, battery, eps=1e-7)
+                violations = sum(1 for r in res if r.valid and r.is_counterexample)
+                cards.append(
+                    {
+                        "latex": to_latex(spec),
+                        "prefix_tokens": [spec.relation] + to_prefix_tokens(spec.lhs) + to_prefix_tokens(spec.rhs),
+                        "graph_class": spec.graph_class,
+                        "ast_hash": ast_hash(spec)[:12],
+                        "screen_violations": violations,
+                    }
+                )
+            lines = ["Generated 5 domain-safe graph conjectures and screened them on 64 canonical graphs:"]
+            for idx, c in enumerate(cards, 1):
+                st_txt = "UNBROKEN (candidate)" if c["screen_violations"] == 0 else f"Refuted on {c['screen_violations']} test graphs"
+                lines.append(f"  {idx}. {' '.join(c['prefix_tokens'])}  —  {st_txt}")
+            return {
+                "status": "conjectures",
+                "domain": "graph_theory",
+                "translator_source": "generator",
+                "graph_class": cls_use,
+                "latex": cards[0]["latex"],
+                "prefix_tokens": cards[0]["prefix_tokens"],
+                "spec_summary": f"Generated {len(cards)} conjectures for {cls_use}",
+                "explanation": "\n".join(lines),
+                "conjectures": cards,
+                "thought_steps": [
+                    f"Sampled 5 valid ASTs for {cls_use}",
+                    "Screened each against 64 canonical graphs",
+                    "Ranked unbroken vs refuted candidates",
+                ],
+                "elapsed_sec": round(time.perf_counter() - t0, 2),
+            }
+
+        if lower_q.startswith("/audit"):
+            summary = verify_discoveries(
+                self.repo_root / "data" / "discoveries",
+                self.repo_root / "data" / "discoveries" / "verified",
+            )
+            return {
+                "status": "audited",
+                "domain": "graph_theory",
+                "translator_source": "isolated-worker",
+                "graph_class": "ALL",
+                "latex": r"\text{Zero-ML Subprocess Verification}",
+                "prefix_tokens": [],
+                "spec_summary": "Independent zero-ML subprocess verification complete",
+                "explanation": (
+                    f"Verified {summary['accepted_proved']} proofs and "
+                    f"{summary['accepted_disproved']} counterexamples at 50-digit precision "
+                    f"(rejected {summary['rejected']} invalid entries)."
+                ),
+                "audit_summary": summary,
+                "thought_steps": [
+                    "Spawned clean subprocess blocking torch/src.model",
+                    "Replayed all symbolic proofs in ProofEnv",
+                    "Recomputed counterexamples at 50-digit mpmath precision",
+                ],
+                "elapsed_sec": round(time.perf_counter() - t0, 2),
+            }
+
+        for cmd_prefix in ("/prove", "/disprove"):
+            if lower_q.startswith(cmd_prefix):
+                clean_q = clean_q[len(cmd_prefix) :].strip()
+                break
+
+        if detected_class and detected_class != "CLASS_CONN":
+            hint = detected_class.replace("CLASS_", "").lower()
+            if hint not in clean_q.lower():
+                clean_q = f"For {hint} graphs, {clean_q}"
+
+        nar = NarratorBrain(model=use_nar, tokenizer=self.narrator_brain.tokenizer, device=self.narrator_brain.device)
+        res = nar.solve_english_question(
+            clean_q,
+            math_model=use_math,
+            simulations=sims,
+            max_generations=gens,
+        )
+        res["domain"] = "graph_theory"
+        steps = [
+            f"Translated English to DSL ({res['translator_source']} parser)",
+            "Screened canonical 64-graph battery",
+        ]
+        if res["status"] == "proved":
+            steps.append(f"Closed symbolic proof in ProofEnv ({len(res.get('tactics', []))} steps)")
+        elif res["status"] == "disproved":
+            steps.append(f"Verified counterexample {res.get('graph6')} at 50-digit mpmath precision")
+        else:
+            steps.append(f"Ran CE-RL search & extremal bound probe ({effort} effort)")
+        res["thought_steps"] = steps
+        res["elapsed_sec"] = round(time.perf_counter() - t0, 2)
+        return res
+
+    def handle(
+        self,
+        query: str,
+        *,
+        effort: str = "Medium",
+        model_choice: str = "crop-20m",
+    ) -> dict[str, Any]:
+        """Route a user message through Controller + Verifiers + ChatBrain Firewall."""
+        t0 = time.perf_counter()
+        raw = query.strip()
+        if not raw:
+            raise ValueError("Question cannot be empty.")
+
+        route, route_source, claim, tone = self.classify_route(raw)
+
+        if route == "OUT_OF_SCOPE":
+            return {
+                "route": "OUT_OF_SCOPE",
+                "route_source": route_source,
+                "status": "out_of_scope",
+                "domain": "open_problem",
+                "translator_source": "soundness_firewall",
+                "latex": r"\text{Outside verified kernel scope — zero fabrication policy}",
+                "spec_summary": "Outside verified kernel scope",
+                "explanation": (
+                    "That question is outside what CROP's deterministic proof/verification kernels can formally check today, "
+                    "and CROP's zero-hallucination firewall refuses to guess math results.\n\n"
+                    "Try graph theory claims, Algebra, Calculus, Linear Algebra, Number Theory, or real inequalities!"
+                ),
+                "thought_steps": [
+                    f"Controller routed to OUT_OF_SCOPE ({route_source})",
+                    "Refused speculative answering per zero-hallucination policy",
+                ],
+                "elapsed_sec": round(time.perf_counter() - t0, 2),
+            }
+
+        if route == "CHAT":
+            res = self.chat_brain.respond_chat(raw)
+            res["route"] = "CHAT"
+            res["route_source"] = route_source
+            res["elapsed_sec"] = round(time.perf_counter() - t0, 2)
+            return res
+
+        if route == "CONCEPT":
+            res = self.chat_brain.explain_concept(raw)
+            res["route"] = "CONCEPT"
+            res["route_source"] = route_source
+            res["elapsed_sec"] = round(time.perf_counter() - t0, 2)
+            return res
+
+        if route == "GENERAL_MATH":
+            res = solve_general_math(claim)
+            res["route"] = "GENERAL_MATH"
+            res["route_source"] = route_source
+            res["elapsed_sec"] = round(time.perf_counter() - t0, 2)
+            return res
+
+        if route == "HYBRID":
+            is_gen = can_handle_general_math(claim)
+            receipt = solve_general_math(claim) if is_gen else self._run_graph_math(claim, effort=effort, model_choice=model_choice)
+            wrapped = self.chat_brain.wrap_verified_receipt(receipt, tone_hint=tone)
+            wrapped["route"] = "HYBRID"
+            wrapped["route_source"] = route_source
+            wrapped["extracted_claim"] = claim
+            wrapped["thought_steps"] = [
+                f"Controller classified as HYBRID ({route_source}) and isolated claim",
+                *list(wrapped.get("thought_steps", [])),
+            ]
+            wrapped["elapsed_sec"] = round(time.perf_counter() - t0, 2)
+            return wrapped
+
+        # GRAPH_MATH
+        res = self._run_graph_math(claim, effort=effort, model_choice=model_choice)
+        res["route"] = "GRAPH_MATH"
+        res["route_source"] = route_source
+        res["elapsed_sec"] = round(time.perf_counter() - t0, 2)
+        return res

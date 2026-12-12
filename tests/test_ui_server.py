@@ -111,6 +111,35 @@ def test_ask_prove_disprove_graph_and_conjecture(ui_server: tuple[str, object]) 
     assert isinstance(conjectures["conjectures"], list)
     assert len(conjectures["conjectures"]) == 5
 
+    chat_res = _post_json(f"{base_url}/api/ask", {"question": "Hello!", "model": "crop-20m", "effort": "Low"})
+    assert chat_res["status"] == "chat"
+    assert chat_res["route"] == "CHAT"
+
+    concept_res = _post_json(
+        f"{base_url}/api/ask", {"question": "What is Mantel's theorem?", "model": "crop-20m", "effort": "Low"}
+    )
+    assert concept_res["status"] == "concept"
+    assert concept_res["route"] == "CONCEPT"
+
+    calc_res = _post_json(
+        f"{base_url}/api/ask", {"question": "derivative of x^3 * sin(x)", "model": "crop-20m", "effort": "Low"}
+    )
+    assert calc_res["status"] == "solved"
+    assert calc_res["route"] == "GENERAL_MATH"
+
+    hybrid_res = _post_json(
+        f"{base_url}/api/ask",
+        {
+            "question": "Hey CROP, is the spectral radius always at most the square root of the edges? Explain it simply!",
+            "model": "kernel-only",
+            "effort": "Medium",
+        },
+    )
+    assert hybrid_res["route"] == "HYBRID"
+    assert hybrid_res["status"] == "disproved"
+    assert hybrid_res["graph6"] in {"Bw", "C~"}
+    assert float(hybrid_res["margin_50dp"]) > 1e-9
+
 
 def test_crop_ui_console_script_resolves_app_outside_repo(tmp_path: Path) -> None:
     """Verify crop CLI and app.server resolve cleanly when launched outside the repo root."""

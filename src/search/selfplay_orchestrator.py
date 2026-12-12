@@ -698,6 +698,7 @@ class SelfPlayOrchestrator:
                     step=global_step,
                     epoch=epoch + 1,
                     extra={"narrator_replay": self.narrator_replay.state_dict()},
+                    update_latest=False,
                 )
                 torch.save(self.narrator_model.state_dict(), self.ckpt_dir / "narrator_weights.pt")
 

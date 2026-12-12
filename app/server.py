@@ -6,7 +6,6 @@ import io
 import json
 import mimetypes
 import threading
-import time
 import urllib.parse
 import webbrowser
 from http import HTTPStatus
@@ -19,16 +18,14 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import networkx as nx
-import numpy as np
 import torch
 
 from app.dashboard import load_discovery_logs, load_metrics_jsonl
 from src.audit.hog_check import identify_named_graph
-from src.audit.verify_all import verify_discoveries
+from src.chat.model import ChatBrain, ChatBrainTransformer, ChatConfig, ChatTokenizer
+from src.controller.model import ControllerConfig, ControllerNet, ControllerTokenizer
+from src.controller.router import ControllerRouter
 from src.dsl.ast_nodes import DSLParseError
-from src.dsl.generator import sample_random_inequality
-from src.dsl.tokenizer import ast_hash, to_latex, to_prefix_tokens
-from src.kernel.evaluator import build_screening_battery, evaluate_batch
 from src.model.transformer import CROPModelConfig, CROPTransformer
 from src.narrator.model import NarratorConfig, NarratorTransformer
 from src.narrator.translator import NarratorBrain
@@ -56,18 +53,56 @@ _CLASS_TAG_MAP: dict[str, str] = {
 
 
 class CROPEngineState:
-    """Thread-safe container for loaded Math & Narrator weights and runtime paths."""
+    """Thread-safe container for loaded Controller, Chat, Narrator, and 20M Math weights."""
 
-    def __init__(self, repo_root: Path | None = None) -> None:
+    def __init__(self, repo_root: Path | None = None, *, auto_load: bool = False) -> None:
         self.repo_root = (repo_root or Path(__file__).resolve().parents[1]).resolve()
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.lock = threading.Lock()
         self.math_model: CROPTransformer | None = None
         self.narrator_model: NarratorTransformer | None = None
         self.narrator_tokenizer = NarratorTokenizer()
+        self.controller_model: ControllerNet | None = None
+        self.controller_tokenizer = ControllerTokenizer()
+        self.chat_model: ChatBrainTransformer | None = None
+        self.chat_tokenizer = ChatTokenizer()
         self.math_weights_path: str | None = None
         self.narrator_weights_path: str | None = None
+        self.controller_weights_path: str | None = None
+        self.chat_weights_path: str | None = None
         self.static_dir = self.repo_root / "app" / "static"
+        if auto_load:
+            self.auto_load_defaults()
+
+    def auto_load_defaults(self) -> None:
+        """Auto-load compatible local weights from checkpoints/ or checkpoints/unified/ if present."""
+        epoch_pts = sorted(
+            [
+                str(p.relative_to(self.repo_root)).replace("\\", "/")
+                for p in (self.repo_root / "checkpoints").glob("epoch_*.pt")
+            ],
+            reverse=True,
+        )
+        candidates = {
+            "math_weights": [
+                *epoch_pts,
+                "checkpoints/latest.pt",
+                "checkpoints/unified/latest.pt",
+                "checkpoints/crop_v0_pretrained.pt",
+                "checkpoints/pretrain/crop_v0_pretrained.pt",
+            ],
+            "narrator_weights": ["checkpoints/narrator_weights.pt", "checkpoints/unified/narrator_weights.pt"],
+            "controller_weights": ["checkpoints/controller_weights.pt", "checkpoints/unified/controller_weights.pt"],
+            "chat_weights": ["checkpoints/chat_weights.pt", "checkpoints/unified/chat_weights.pt"],
+        }
+        for key, rels in candidates.items():
+            for rel in rels:
+                if (self.repo_root / rel).is_file():
+                    try:
+                        self.load_weights(**{key: rel})
+                        break
+                    except (ValueError, RuntimeError, FileNotFoundError):
+                        continue
 
     def scan_checkpoints(self) -> list[str]:
         found: list[str] = []
@@ -80,13 +115,25 @@ class CROPEngineState:
 
     def get_status(self) -> dict[str, Any]:
         logs = load_discovery_logs(self.repo_root / "data" / "discoveries")
+        math_p = self.math_model.count_parameters() if self.math_model else 19_823_255
+        ctrl_p = self.controller_model.count_parameters() if self.controller_model else 1_450_000
+        chat_p = self.chat_model.count_parameters() if self.chat_model else 7_600_000
+        nar_p = self.narrator_model.count_parameters() if self.narrator_model else 7_600_000
         return {
             "math_loaded": self.math_model is not None,
             "narrator_loaded": self.narrator_model is not None,
+            "controller_loaded": self.controller_model is not None,
+            "chat_loaded": self.chat_model is not None,
             "math_weights": self.math_weights_path,
             "narrator_weights": self.narrator_weights_path,
+            "controller_weights": self.controller_weights_path,
+            "chat_weights": self.chat_weights_path,
             "device": str(self.device),
-            "math_params": self.math_model.count_parameters() if self.math_model else 19_823_255,
+            "math_params": math_p,
+            "controller_params": ctrl_p,
+            "chat_params": chat_p,
+            "narrator_params": nar_p,
+            "total_params": math_p + ctrl_p + chat_p + nar_p,
             "detected_checkpoints": self.scan_checkpoints(),
             "discovery_counts": {k: len(v) for k, v in logs.items()},
         }
@@ -95,6 +142,8 @@ class CROPEngineState:
         self,
         math_weights: str | None = None,
         narrator_weights: str | None = None,
+        controller_weights: str | None = None,
+        chat_weights: str | None = None,
     ) -> dict[str, Any]:
         with self.lock:
             if math_weights:
@@ -106,6 +155,12 @@ class CROPEngineState:
                 raw = torch.load(p, map_location=self.device, weights_only=False)
                 state = raw["model_state_dict"] if isinstance(raw, dict) and "model_state_dict" in raw else raw
                 state = strip_compiled_prefix(state)
+                emb = state.get("tok_emb.weight")
+                if emb is not None and tuple(emb.shape) != (89, 384):
+                    raise ValueError(
+                        f"{p.name} has embedding shape {tuple(emb.shape)} (expected (89, 384) for 20M Math Brain; "
+                        "do not pass narrator/chat weights as Math Brain)."
+                    )
                 cfg = CROPModelConfig.from_yaml(self.repo_root / "configs" / "model_20m.yaml")
                 m = CROPTransformer(cfg).to(self.device)
                 m.load_state_dict(state)
@@ -129,129 +184,61 @@ class CROPEngineState:
                 self.narrator_model = nm
                 self.narrator_weights_path = str(p)
 
+            if controller_weights:
+                p = Path(controller_weights)
+                if not p.is_absolute():
+                    p = self.repo_root / p
+                if not p.exists():
+                    raise FileNotFoundError(f"Controller weights not found: {p}")
+                raw = torch.load(p, map_location=self.device, weights_only=False)
+                state = raw["model_state_dict"] if isinstance(raw, dict) and "model_state_dict" in raw else raw
+                state = strip_compiled_prefix(state)
+                c_cfg = ControllerConfig(vocab_size=self.controller_tokenizer.vocab_size)
+                cm = ControllerNet(c_cfg).to(self.device)
+                cm.load_state_dict(state)
+                cm.eval()
+                self.controller_model = cm
+                self.controller_weights_path = str(p)
+
+            if chat_weights:
+                p = Path(chat_weights)
+                if not p.is_absolute():
+                    p = self.repo_root / p
+                if not p.exists():
+                    raise FileNotFoundError(f"Chat weights not found: {p}")
+                raw = torch.load(p, map_location=self.device, weights_only=False)
+                state = raw["model_state_dict"] if isinstance(raw, dict) and "model_state_dict" in raw else raw
+                state = strip_compiled_prefix(state)
+                ch_cfg = ChatConfig(vocab_size=self.chat_tokenizer.vocab_size)
+                chm = ChatBrainTransformer(ch_cfg).to(self.device)
+                chm.load_state_dict(state)
+                chm.eval()
+                self.chat_model = chm
+                self.chat_weights_path = str(p)
+
         return self.get_status()
 
     def handle_ask(self, payload: dict[str, Any]) -> dict[str, Any]:
-        t0 = time.perf_counter()
         raw_q = str(payload.get("question", "")).strip()
         if not raw_q:
             raise ValueError("Question cannot be empty.")
 
         effort = str(payload.get("effort", "Medium"))
-        sims, gens = _EFFORT_BUDGET.get(effort, (64, 10))
         model_choice = str(payload.get("model", "crop-20m"))
-        use_math = self.math_model if model_choice != "kernel-only" else None
+        use_ctrl = self.controller_model if model_choice != "kernel-only" else None
+        use_chat = self.chat_model if model_choice != "kernel-only" else None
         use_nar = self.narrator_model if model_choice != "kernel-only" else None
+        use_math = self.math_model if model_choice != "kernel-only" else None
 
-        # Extract optional @class tag
-        detected_class = None
-        clean_q = raw_q
-        for tag, cls_tok in _CLASS_TAG_MAP.items():
-            if tag in clean_q.lower():
-                detected_class = cls_tok
-                clean_q = clean_q.replace(tag, "").replace(tag.title(), "").strip()
-
-        lower_q = clean_q.lower()
-        if lower_q.startswith("/conjecture"):
-            rng = np.random.default_rng(int(time.time() * 1000) % (2**31 - 1))
-            battery = build_screening_battery(seed=42, target_size=64)
-            cls_use = detected_class or "CLASS_CONN"
-            cards = []
-            for _ in range(5):
-                spec = sample_random_inequality(rng, max_depth=3, allow_tier2=False, graph_class=cls_use)
-                res = evaluate_batch(spec, battery, eps=1e-7)
-                violations = sum(1 for r in res if r.valid and r.is_counterexample)
-                cards.append(
-                    {
-                        "latex": to_latex(spec),
-                        "prefix_tokens": [spec.relation] + to_prefix_tokens(spec.lhs) + to_prefix_tokens(spec.rhs),
-                        "graph_class": spec.graph_class,
-                        "ast_hash": ast_hash(spec)[:12],
-                        "screen_violations": violations,
-                    }
-                )
-            elapsed = round(time.perf_counter() - t0, 2)
-            lines = ["Generated 5 domain-safe graph conjectures and screened them on 64 canonical graphs:"]
-            for idx, c in enumerate(cards, 1):
-                status_txt = "UNBROKEN (candidate)" if c["screen_violations"] == 0 else f"Refuted on {c['screen_violations']} test graphs"
-                lines.append(f"  {idx}. {' '.join(c['prefix_tokens'])}  —  {status_txt}")
-            return {
-                "status": "conjectures",
-                "translator_source": "generator",
-                "graph_class": cls_use,
-                "latex": cards[0]["latex"],
-                "prefix_tokens": cards[0]["prefix_tokens"],
-                "spec_summary": f"Generated {len(cards)} conjectures for {cls_use}",
-                "explanation": "\n".join(lines),
-                "conjectures": cards,
-                "thought_steps": [
-                    f"Sampled 5 valid ASTs for {cls_use}",
-                    "Screened each against 64 canonical graphs",
-                    "Ranked unbroken vs refuted candidates",
-                ],
-                "elapsed_sec": elapsed,
-            }
-
-        if lower_q.startswith("/audit"):
-            summary = verify_discoveries(
-                self.repo_root / "data" / "discoveries",
-                self.repo_root / "data" / "discoveries" / "verified",
-            )
-            elapsed = round(time.perf_counter() - t0, 2)
-            return {
-                "status": "audited",
-                "translator_source": "isolated-worker",
-                "graph_class": "ALL",
-                "latex": r"\text{Zero-ML Subprocess Verification}",
-                "prefix_tokens": [],
-                "spec_summary": "Independent zero-ML subprocess verification complete",
-                "explanation": (
-                    f"Verified {summary['accepted_proved']} proofs and "
-                    f"{summary['accepted_disproved']} counterexamples at 50-digit precision "
-                    f"(rejected {summary['rejected']} invalid entries)."
-                ),
-                "audit_summary": summary,
-                "thought_steps": [
-                    "Spawned clean subprocess blocking torch/src.model",
-                    "Replayed all symbolic proofs in ProofEnv",
-                    "Recomputed counterexamples at 50-digit mpmath precision",
-                ],
-                "elapsed_sec": elapsed,
-            }
-
-        for cmd_prefix in ("/prove", "/disprove"):
-            if lower_q.startswith(cmd_prefix):
-                clean_q = clean_q[len(cmd_prefix) :].strip()
-                break
-
-        if detected_class and detected_class != "CLASS_CONN":
-            # Inject class hint into phrasing if user used @tag
-            hint = detected_class.replace("CLASS_", "").lower()
-            if hint not in clean_q.lower():
-                clean_q = f"For {hint} graphs, {clean_q}"
-
-        brain = NarratorBrain(model=use_nar, tokenizer=self.narrator_tokenizer, device=self.device)
-        res = brain.solve_english_question(
-            clean_q,
+        router = ControllerRouter(
+            controller_model=use_ctrl,
+            controller_tokenizer=self.controller_tokenizer,
+            chat_brain=ChatBrain(model=use_chat, tokenizer=self.chat_tokenizer, device=self.device),
+            narrator_brain=NarratorBrain(model=use_nar, tokenizer=self.narrator_tokenizer, device=self.device),
             math_model=use_math,
-            simulations=sims,
-            max_generations=gens,
+            repo_root=self.repo_root,
         )
-        elapsed = round(time.perf_counter() - t0, 2)
-        steps = [
-            f"Translated English to DSL ({res['translator_source']} parser)",
-            "Screened canonical 64-graph battery",
-        ]
-        if res["status"] == "proved":
-            steps.append(f"Closed symbolic proof in ProofEnv ({len(res.get('tactics', []))} steps)")
-        elif res["status"] == "disproved":
-            steps.append(f"Verified counterexample {res.get('graph6')} at 50-digit mpmath precision")
-        else:
-            steps.append(f"Ran CE-RL search & extremal bound probe ({effort} effort)")
-
-        res["thought_steps"] = steps
-        res["elapsed_sec"] = elapsed
-        return res
+        return router.handle(raw_q, effort=effort, model_choice=model_choice)
 
 
 def render_dark_graph_png(g6: str) -> bytes:
@@ -375,6 +362,8 @@ def _make_handler(engine: CROPEngineState) -> type[BaseHTTPRequestHandler]:
                     status = engine.load_weights(
                         math_weights=body.get("math_weights") or None,
                         narrator_weights=body.get("narrator_weights") or None,
+                        controller_weights=body.get("controller_weights") or None,
+                        chat_weights=body.get("chat_weights") or None,
                     )
                     self._send_json(HTTPStatus.OK, status)
                 except (FileNotFoundError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
@@ -390,9 +379,11 @@ def create_server(
     host: str = "127.0.0.1",
     port: int = 8765,
     repo_root: Path | None = None,
+    *,
+    auto_load: bool = False,
 ) -> tuple[ThreadingHTTPServer, CROPEngineState]:
     """Create a configured ThreadingHTTPServer for CROP UI."""
-    engine = CROPEngineState(repo_root=repo_root)
+    engine = CROPEngineState(repo_root=repo_root, auto_load=auto_load)
     server = ThreadingHTTPServer((host, port), _make_handler(engine))
     return server, engine
 
@@ -403,7 +394,7 @@ def start_server(
     open_browser: bool = True,
 ) -> None:
     """Launch the CROP web UI server and optionally open the browser."""
-    server, _ = create_server(host=host, port=port)
+    server, _ = create_server(host=host, port=port, auto_load=True)
     url = f"http://{host}:{port}"
     print(f"CROP Glassmorphic UI running at {url} (Ctrl+C to stop)")
     if open_browser:

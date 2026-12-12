@@ -55,6 +55,10 @@ function StatusBadge({ status }) {
   const map = {
     proved: { label: 'PROVED TRUE', cls: 'badge--proved' },
     disproved: { label: 'DISPROVED', cls: 'badge--disproved' },
+    solved: { label: 'SOLVED', cls: 'badge--proved' },
+    concept: { label: 'CONCEPT', cls: 'badge--conj' },
+    chat: { label: 'CHAT', cls: 'badge--chat' },
+    out_of_scope: { label: 'OUT OF SCOPE', cls: 'badge--unbroken' },
     unbroken: { label: 'UNBROKEN', cls: 'badge--unbroken' },
     conjectures: { label: 'CONJECTURES', cls: 'badge--conj' },
     audited: { label: 'AUDITED', cls: 'badge--proved' },
@@ -79,6 +83,8 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [mathInput, setMathInput] = useState('');
   const [narInput, setNarInput] = useState('');
+  const [ctrlInput, setCtrlInput] = useState('');
+  const [chatInput, setChatInput] = useState('');
   const [setupMsg, setSetupMsg] = useState('');
   const [setupErr, setSetupErr] = useState('');
   const [discFilter, setDiscFilter] = useState('all');
@@ -96,6 +102,8 @@ export default function App() {
         setStatus(st);
         if (!mathInput && st.math_weights) setMathInput(st.math_weights);
         if (!narInput && st.narrator_weights) setNarInput(st.narrator_weights);
+        if (!ctrlInput && st.controller_weights) setCtrlInput(st.controller_weights);
+        if (!chatInput && st.chat_weights) setChatInput(st.chat_weights);
       }
       if (disRes.ok) setDiscoveries(await disRes.json());
     } catch {
@@ -225,7 +233,12 @@ export default function App() {
       const res = await fetch('/api/load-weights', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ math_weights: mathInput.trim(), narrator_weights: narInput.trim() })
+        body: JSON.stringify({
+          math_weights: mathInput.trim(),
+          narrator_weights: narInput.trim(),
+          controller_weights: ctrlInput.trim(),
+          chat_weights: chatInput.trim()
+        })
       });
       const data = await res.json();
       if (!res.ok) {
@@ -242,24 +255,31 @@ export default function App() {
   const starterCards = [
     {
       label: 'Symbolic Proof',
-      title: 'Prove a Spectral Theorem',
+      title: 'Prove a Graph Theorem',
       description: 'Is the average degree of a connected graph always at most its largest eigenvalue?',
       icon: <HugeiconsIcon icon={Tick02Icon} size={15} strokeWidth={2.2} />,
       onClick: () => askQuestion('For any connected graph, is the average degree at most the largest eigenvalue?')
     },
     {
-      label: 'Counterexample Hunt',
-      title: 'Disprove a Conjecture',
+      label: '50-dp Refuter',
+      title: 'Disprove & Draw Graph',
       description: 'Is the spectral radius at most the square root of the number of edges?',
       icon: <HugeiconsIcon icon={SparklesIcon} size={15} strokeWidth={2.2} />,
       onClick: () => askQuestion('Is the spectral radius at most the square root of the number of edges?')
     },
     {
-      label: 'Hypothesis Factory',
-      title: 'Create New Conjectures',
-      description: 'Generate 5 novel graph inequalities and screen them on 64 canonical graphs.',
+      label: 'Calculus & Matrices',
+      title: 'Solve College Math',
+      description: 'Compute symbolic derivatives, definite integrals, limits, and matrix eigenvalues.',
+      icon: <HugeiconsIcon icon={ChartLineData01Icon} size={15} strokeWidth={2.2} />,
+      onClick: () => askQuestion('derivative of x^3 * sin(x)')
+    },
+    {
+      label: 'Concept Tutor',
+      title: 'Explain a Theorem',
+      description: 'Ask about spectral radius, Mantel’s theorem, Cauchy-Schwarz, or say Hello!',
       icon: <HugeiconsIcon icon={GitBranchIcon} size={15} strokeWidth={2.2} />,
-      onClick: () => askQuestion('/conjecture')
+      onClick: () => askQuestion("What is Mantel's theorem?")
     }
   ];
 
@@ -353,7 +373,15 @@ export default function App() {
 
         <div className="sidebar-footer">
           <div className="engine-card">
-            <div className="engine-card__title">Engine Status</div>
+            <div className="engine-card__title">Modular Brains Status</div>
+            <div className="engine-pill">
+              <span className={`dot ${status?.controller_loaded ? 'dot--on' : 'dot--idle'}`} />
+              <span>Controller: {status?.controller_loaded ? 'Neural' : 'Guard Router'}</span>
+            </div>
+            <div className="engine-pill">
+              <span className={`dot ${status?.chat_loaded ? 'dot--on' : 'dot--idle'}`} />
+              <span>Chat Brain: {status?.chat_loaded ? 'Neural' : 'Grounded Tutor'}</span>
+            </div>
             <div className="engine-pill">
               <span className={`dot ${status?.math_loaded ? 'dot--on' : 'dot--idle'}`} />
               <span>Math Brain: {status?.math_loaded ? 'Loaded' : 'Kernel Mode'}</span>
@@ -361,10 +389,6 @@ export default function App() {
             <div className="engine-pill">
               <span className={`dot ${status?.narrator_loaded ? 'dot--on' : 'dot--idle'}`} />
               <span>Narrator: {status?.narrator_loaded ? 'Neural' : 'Exact Fallback'}</span>
-            </div>
-            <div className="engine-pill">
-              <span className="dot dot--on" />
-              <span>50-dp Soundness Kernel: Active</span>
             </div>
             <button type="button" className="setup-cta" onClick={() => setNav('setup')}>
               Load Weights / Setup
@@ -391,17 +415,17 @@ export default function App() {
                       <img src="/crop-logo.png" alt="CROP AI" className="hero-logo" />
                     </GlassSurface>
                   </div>
-                  <div className="hero-eyebrow">Welcome to CROP AI</div>
+                  <div className="hero-eyebrow">Welcome to CROP AI • Multi-Brain Discovery Engine</div>
                   <h1 className="hero-title">What Math Problem Shall We Explore?</h1>
                   <p className="hero-sub">
-                    Ask a graph-theory conjecture in plain English. CROP translates it, searches for a formal proof or counterexample, and verifies every claim to 50 decimal places.
+                    Chat naturally, ask for proofs or counterexamples in Graph Theory, Algebra, Calculus, Linear Algebra, and Number Theory, or explore concepts — every mathematical claim is checked by deterministic kernels to 50 decimal places.
                   </p>
                   <div className="hero-bento">
                     <MagicBento
                       items={starterCards}
-                      columns={3}
+                      columns={4}
                       rowHeight={164}
-                      gap={14}
+                      gap={12}
                       radius={18}
                       theme="dark"
                       glowColor="#a78bfa"
@@ -437,7 +461,12 @@ export default function App() {
                               collapsible={true}
                               collapseOnSettle={!msg.loading}
                             />
-                            {!msg.loading && <StatusBadge status={msg.status} />}
+                            {!msg.loading && (
+                              <div className="badge-cluster">
+                                {msg.route && <span className="route-pill">Controller → {msg.route.replaceAll('_', ' ')}</span>}
+                                <StatusBadge status={msg.status} />
+                              </div>
+                            )}
                           </div>
 
                           {!msg.loading && (
@@ -455,15 +484,27 @@ export default function App() {
                                 </GlassSurface>
                               )}
 
-                              {msg.prefix_tokens && msg.prefix_tokens.length > 0 && (
+                              {(msg.translator_source || msg.domain || msg.extracted_claim || (msg.prefix_tokens && msg.prefix_tokens.length > 0)) && (
                                 <div className="meta-strip">
-                                  <span>Translator: <strong>{msg.translator_source}</strong></span>
-                                  <span>Class: <code>{msg.graph_class}</code></span>
-                                  <span>DSL: <code>{msg.prefix_tokens.join(' ')}</code></span>
+                                  {msg.domain && <span>Domain: <strong>{msg.domain}</strong></span>}
+                                  {msg.translator_source && <span>Engine: <strong>{msg.translator_source}</strong></span>}
+                                  {msg.graph_class && <span>Class: <code>{msg.graph_class}</code></span>}
+                                  {msg.extracted_claim && <span>Claim: <code>{msg.extracted_claim}</code></span>}
+                                  {msg.prefix_tokens && msg.prefix_tokens.length > 0 && (
+                                    <span>DSL: <code>{msg.prefix_tokens.join(' ')}</code></span>
+                                  )}
                                 </div>
                               )}
 
                               <pre className="explanation-text">{msg.explanation}</pre>
+
+                              {msg.try_prompt && (
+                                <div className="try-row">
+                                  <button type="button" className="run-btn" onClick={() => askQuestion(msg.try_prompt)}>
+                                    Verify Live: {msg.try_prompt}
+                                  </button>
+                                </div>
+                              )}
 
                               {msg.graph6 && (
                                 <div className="ce-panel">
@@ -622,12 +663,34 @@ export default function App() {
             <div className="setup-card">
               <form onSubmit={handleLoadWeights} className="setup-form">
                 <label className="field-label">
+                  <span>Controller Brain Weights (.pt) — Domain & Hybrid Router</span>
+                  <input
+                    type="text"
+                    value={ctrlInput}
+                    onChange={e => setCtrlInput(e.target.value)}
+                    placeholder="e.g. checkpoints/controller_weights.pt"
+                    className="field-input"
+                  />
+                </label>
+
+                <label className="field-label">
+                  <span>Chat & Concept Tutor Weights (.pt) — Custom Conversation Brain</span>
+                  <input
+                    type="text"
+                    value={chatInput}
+                    onChange={e => setChatInput(e.target.value)}
+                    placeholder="e.g. checkpoints/chat_weights.pt"
+                    className="field-input"
+                  />
+                </label>
+
+                <label className="field-label">
                   <span>Math Brain Weights (.pt) — 20M CROPTransformer</span>
                   <input
                     type="text"
                     value={mathInput}
                     onChange={e => setMathInput(e.target.value)}
-                    placeholder="e.g. checkpoints/pretrain/crop_v0_pretrained.pt"
+                    placeholder="e.g. checkpoints/latest.pt"
                     className="field-input"
                   />
                 </label>
@@ -638,7 +701,7 @@ export default function App() {
                     type="text"
                     value={narInput}
                     onChange={e => setNarInput(e.target.value)}
-                    placeholder="e.g. checkpoints/selfplay/narrator_weights.pt"
+                    placeholder="e.g. checkpoints/narrator_weights.pt"
                     className="field-input"
                   />
                 </label>
@@ -650,11 +713,11 @@ export default function App() {
               {setupErr && <div className="alert-err">{setupErr}</div>}
 
               <div className="detected-box">
-                <div className="detected-title">Auto-Detected Local Checkpoints</div>
+                <div className="detected-title">Auto-Detected Local Checkpoints (or run <code>crop train-all</code>)</div>
                 {(status?.detected_checkpoints || []).length === 0 ? (
                   <div className="muted">
                     No <code>.pt</code> files detected inside <code>checkpoints/</code> or <code>data/</code> yet.
-                    Download <code>crop_v0_pretrained.pt</code> and <code>narrator_weights.pt</code> from Google Drive into <code>checkpoints/</code> and refresh!
+                    Download your unified checkpoints into <code>checkpoints/</code> (or run <code>crop train-all</code>) and restart!
                   </div>
                 ) : (
                   <div className="detected-list">
@@ -662,8 +725,10 @@ export default function App() {
                       <div key={p} className="detected-item">
                         <code>{p}</code>
                         <div className="detected-actions">
-                          <button type="button" onClick={() => setMathInput(p)}>Use as Math</button>
-                          <button type="button" onClick={() => setNarInput(p)}>Use as Narrator</button>
+                          <button type="button" onClick={() => setCtrlInput(p)}>Controller</button>
+                          <button type="button" onClick={() => setChatInput(p)}>Chat</button>
+                          <button type="button" onClick={() => setMathInput(p)}>Math</button>
+                          <button type="button" onClick={() => setNarInput(p)}>Narrator</button>
                         </div>
                       </div>
                     ))}

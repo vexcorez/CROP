@@ -32,6 +32,7 @@ def save_checkpoint(
     step: int = 0,
     epoch: int = 0,
     extra: dict[str, Any] | None = None,
+    update_latest: bool = True,
 ) -> Path:
     """Atomically save model, optimizer, scheduler, and RNG states to disk."""
     target = Path(path)
@@ -57,7 +58,7 @@ def save_checkpoint(
     os.replace(tmp_path, target)
 
     # Also update a sibling latest.pt pointer copy when saving step/epoch checkpoints
-    if target.name != "latest.pt":
+    if update_latest and target.name != "latest.pt" and "narrator" not in target.name:
         latest_path = target.parent / "latest.pt"
         tmp_latest = target.parent / "latest.pt.tmp"
         torch.save(payload, tmp_latest)
@@ -128,7 +129,11 @@ def resolve_resume_path(checkpoint_dir: str | Path, resume_arg: str | None) -> P
         latest = cdir / "latest.pt"
         if latest.exists():
             return latest
-        pts = sorted(cdir.glob("*.pt"), key=lambda p: p.stat().st_mtime, reverse=True)
+        pts = sorted(
+            (p for p in cdir.glob("*.pt") if p.name.startswith(("step_", "epoch_"))),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
         return pts[0] if pts else None
     p = Path(resume_arg)
     return p if p.exists() else None

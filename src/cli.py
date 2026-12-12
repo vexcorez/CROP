@@ -13,6 +13,9 @@ import torch
 
 from src.audit.export_latex import export_latex_dossier
 from src.audit.verify_all import verify_discoveries
+from src.chat.model import ChatBrain, ChatBrainTransformer, ChatConfig, ChatTokenizer
+from src.controller.model import ControllerConfig, ControllerNet, ControllerTokenizer
+from src.controller.router import ControllerRouter
 from src.dsl.ast_nodes import ConjectureSpec
 from src.dsl.generator import sample_random_inequality
 from src.dsl.tokenizer import (
@@ -27,6 +30,7 @@ from src.narrator.translator import NarratorBrain
 from src.narrator.vocab import NarratorTokenizer
 from src.search.ce_refuter import CERefuter
 from src.search.mcts_prover import MCTSProver
+from src.train.unified_trainer import run_unified_training
 from src.utils.telemetry import strip_compiled_prefix
 
 
@@ -86,15 +90,33 @@ def main(argv: list[str] | None = None) -> int:
     p_aud.add_argument("--out-tex", type=str, default="reports/crop_discoveries.tex")
     p_aud.add_argument("--figures-dir", type=str, default="reports/figures")
 
-    p_ask = sub.add_parser("ask", help="Ask a graph-theory question in plain English.")
-    p_ask.add_argument("question", type=str, help="Plain-English math question or conjecture.")
+    p_ask = sub.add_parser("ask", help="Ask any math or concept question in plain English.")
+    p_ask.add_argument("question", type=str, help="Plain-English question, conjecture, or math problem.")
     p_ask.add_argument("--math-weights", type=str, default=None)
     p_ask.add_argument("--narrator-weights", type=str, default=None)
+    p_ask.add_argument("--controller-weights", type=str, default=None)
+    p_ask.add_argument("--chat-weights", type=str, default=None)
     p_ask.add_argument("--model-config", type=str, default="configs/model_20m.yaml")
     p_ask.add_argument("--simulations", type=int, default=64)
     p_ask.add_argument("--max-generations", type=int, default=10)
     p_ask.add_argument("--seed", type=int, default=42)
     p_ask.add_argument("--json", action="store_true", help="Output structured JSON.")
+
+    p_train = sub.add_parser("train-all", help="Train all 4 custom CROP AI brains in one unified run.")
+    p_train.add_argument("--config", type=str, default="configs/selfplay_loop.yaml")
+    p_train.add_argument("--model-config", type=str, default="configs/model_20m.yaml")
+    p_train.add_argument("--weights", type=str, default=None)
+    p_train.add_argument("--checkpoint-dir", type=str, default="checkpoints/unified")
+    p_train.add_argument("--discoveries-dir", type=str, default="data/discoveries")
+    p_train.add_argument("--targets-path", type=str, default="data/open_conjectures/targets.json")
+    p_train.add_argument("--controller-epochs", type=int, default=8)
+    p_train.add_argument("--chat-epochs", type=int, default=8)
+    p_train.add_argument("--selfplay-epochs", type=int, default=3)
+    p_train.add_argument("--max-wall-minutes", type=float, default=60.0)
+    p_train.add_argument("--resume", type=str, default="latest")
+    p_train.add_argument("--skip-selfplay", action="store_true")
+    p_train.add_argument("--dry-run", action="store_true")
+    p_train.add_argument("--seed", type=int, default=42)
 
     p_ui = sub.add_parser("ui", help="Launch the CROP Glassmorphic Web UI.")
     p_ui.add_argument("--host", type=str, default="127.0.0.1")
@@ -188,19 +210,59 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
 
-        brain = NarratorBrain(model=nar_model, tokenizer=tok, device=device)
-        result = brain.solve_english_question(
-            args.question,
+        ctrl_model: ControllerNet | None = None
+        ctrl_tok = ControllerTokenizer()
+        if args.controller_weights and Path(args.controller_weights).exists():
+            ctrl_model = ControllerNet(ControllerConfig(vocab_size=ctrl_tok.vocab_size)).to(device)
+            ctrl_model.load_state_dict(
+                strip_compiled_prefix(
+                    torch.load(Path(args.controller_weights), map_location=device, weights_only=True)
+                )
+            )
+
+        chat_model: ChatBrainTransformer | None = None
+        chat_tok = ChatTokenizer()
+        if args.chat_weights and Path(args.chat_weights).exists():
+            chat_model = ChatBrainTransformer(ChatConfig(vocab_size=chat_tok.vocab_size)).to(device)
+            chat_model.load_state_dict(
+                strip_compiled_prefix(
+                    torch.load(Path(args.chat_weights), map_location=device, weights_only=True)
+                )
+            )
+
+        router = ControllerRouter(
+            controller_model=ctrl_model,
+            controller_tokenizer=ctrl_tok,
+            chat_brain=ChatBrain(model=chat_model, tokenizer=chat_tok, device=device),
+            narrator_brain=NarratorBrain(model=nar_model, tokenizer=tok, device=device),
             math_model=math_model,
-            simulations=args.simulations,
-            max_generations=args.max_generations,
-            seed=args.seed,
         )
+        result = router.handle(args.question)
         if args.json:
             print(json.dumps(result, indent=2))
         else:
-            print(f"[Translator: {result['translator_source']}] {result['spec_summary']}")
+            print(f"[Route: {result.get('route', 'GRAPH_MATH')} | {result.get('translator_source', 'deterministic')}] {result['spec_summary']}")
             print(result["explanation"])
+        return 0
+
+    if args.command == "train-all":
+        manifest = run_unified_training(
+            selfplay_config_path=args.config,
+            model_config_path=args.model_config,
+            weights_path=args.weights,
+            checkpoint_dir=args.checkpoint_dir,
+            discoveries_dir=args.discoveries_dir,
+            targets_path=args.targets_path,
+            controller_epochs=args.controller_epochs,
+            chat_epochs=args.chat_epochs,
+            selfplay_epochs=args.selfplay_epochs,
+            max_wall_minutes=args.max_wall_minutes,
+            resume=args.resume,
+            skip_selfplay=args.skip_selfplay,
+            dry_run=args.dry_run,
+            seed=args.seed,
+        )
+        print(json.dumps(manifest, indent=2))
         return 0
 
     if args.command == "ui":
