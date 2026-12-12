@@ -126,7 +126,17 @@ class CROPEngineState:
                 if brain.load():
                     self.language_brain = brain
                     self.lora_adapter_path = str(cand_dir)
+                    print(f"[CROP] Loaded Language Brain ({brain.base_model} + LoRA from {rel_lora})")
                     break
+                print(f"[CROP] Warning: could not load LoRA Language Brain from {rel_lora}; using fallback ChatBrain.")
+
+        print(
+            "[CROP] Active brains -> "
+            f"Math={'20M' if self.math_model else 'Kernel'}, "
+            f"Controller={'Neural' if self.controller_model else 'Guard'}, "
+            f"Narrator={'Neural' if self.narrator_model else 'Exact'}, "
+            f"Language={'Qwen2.5-LoRA' if self.language_brain else ('ChatNet' if self.chat_model else 'Grounded')}"
+        )
 
     def scan_checkpoints(self) -> list[str]:
         found: list[str] = []
@@ -267,6 +277,14 @@ class CROPEngineState:
             else ChatBrain(model=use_chat, tokenizer=self.chat_tokenizer, device=self.device)
         )
 
+        raw_hist = payload.get("history")
+        clean_hist: list[dict[str, str]] = []
+        if isinstance(raw_hist, list):
+            for item in raw_hist[-6:]:
+                if isinstance(item, dict) and item.get("content"):
+                    role = "assistant" if str(item.get("role", "")).lower() == "assistant" else "user"
+                    clean_hist.append({"role": role, "content": str(item["content"])[:400]})
+
         router = ControllerRouter(
             controller_model=use_ctrl,
             controller_tokenizer=self.controller_tokenizer,
@@ -275,7 +293,7 @@ class CROPEngineState:
             math_model=use_math,
             repo_root=self.repo_root,
         )
-        return router.handle(raw_q, effort=effort, model_choice=model_choice, on_progress=on_progress)
+        return router.handle(raw_q, effort=effort, model_choice=model_choice, history=clean_hist, on_progress=on_progress)
 
 
 def render_dark_graph_png(g6: str) -> bytes:

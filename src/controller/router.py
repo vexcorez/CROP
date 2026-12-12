@@ -324,6 +324,7 @@ class ControllerRouter:
         *,
         effort: str = "Medium",
         model_choice: str = "crop-20m",
+        history: list[dict[str, str]] | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Route a user message through Controller + Verifiers + ChatBrain Firewall."""
@@ -358,7 +359,10 @@ class ControllerRouter:
             }
 
         if route == "CHAT":
-            res = self.chat_brain.respond_chat(raw)
+            try:
+                res = self.chat_brain.respond_chat(raw, history=history)
+            except TypeError:
+                res = self.chat_brain.respond_chat(raw)
             res["route"] = "CHAT"
             res["route_source"] = route_source
             res["elapsed_sec"] = round(time.perf_counter() - t0, 2)

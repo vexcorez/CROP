@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,12 @@ from src.chat.knowledge import ConceptEntry, lookup_concept
 from src.chat.model import ChatBrain, ChatBrainTransformer, ChatTokenizer
 from src.language.dataset import CROP_SYSTEM_PROMPT
 from src.language.train_lora import DEFAULT_BASE_MODEL
+
+_CONVERSATIONAL_SYSTEM_PROMPT = (
+    "You are CROP AI, a friendly, concise math and reasoning assistant. Chat naturally and warmly "
+    "with the user, remember the conversation context, and never invent mathematical proofs or "
+    "calculations—if they ask a math question, encourage or let the verification kernel solve it."
+)
 
 
 def check_narration_consistent(narration: str, receipt: dict[str, Any]) -> bool:
@@ -99,45 +106,71 @@ class LocalLanguageBrain(ChatBrain):
                 return False
 
     @torch.no_grad()
-    def _generate_hf(self, user_prompt: str, max_tokens: int | None = None) -> str | None:
+    def _generate_hf(
+        self,
+        user_prompt: str,
+        max_tokens: int | None = None,
+        *,
+        history: list[dict[str, str]] | None = None,
+        use_adapter: bool = True,
+        conversational: bool = False,
+    ) -> str | None:
         if not self.load():
             return None
         tok = self._hf_tokenizer
         mdl = self._hf_model
         assert tok is not None and mdl is not None
-        msgs = [
-            {"role": "system", "content": CROP_SYSTEM_PROMPT},
-            {"role": "user", "content": user_prompt},
-        ]
+        sys_prompt = _CONVERSATIONAL_SYSTEM_PROMPT if conversational else CROP_SYSTEM_PROMPT
+        msgs: list[dict[str, str]] = [{"role": "system", "content": sys_prompt}]
+        if history:
+            for turn in history[-6:]:
+                if not isinstance(turn, dict):
+                    continue
+                role = "assistant" if str(turn.get("role", "")).lower() == "assistant" else "user"
+                content = str(turn.get("content", "")).strip()[:400]
+                if content:
+                    msgs.append({"role": role, "content": content})
+        msgs.append({"role": "user", "content": user_prompt})
         prompt_text = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
         inputs = tok(prompt_text, return_tensors="pt").to(self.device)
-        out_ids = mdl.generate(
-            **inputs,
-            max_new_tokens=max_tokens or self.max_new_tokens,
-            do_sample=False,
-            pad_token_id=tok.eos_token_id,
-        )
+        ctx = mdl.disable_adapter() if (not use_adapter and hasattr(mdl, "disable_adapter")) else nullcontext()
+        gen_kwargs: dict[str, Any] = {
+            "max_new_tokens": max_tokens or (110 if conversational else self.max_new_tokens),
+            "pad_token_id": tok.eos_token_id,
+        }
+        if conversational:
+            gen_kwargs.update({"do_sample": True, "temperature": 0.7, "top_p": 0.9, "repetition_penalty": 1.12})
+        else:
+            gen_kwargs["do_sample"] = False
+        with ctx:
+            out_ids = mdl.generate(**inputs, **gen_kwargs)
         gen = out_ids[0, inputs["input_ids"].shape[1] :]
         text = tok.decode(gen, skip_special_tokens=True).strip()
         return text or None
 
-    def respond_chat(self, query: str) -> dict[str, Any]:
-        """Use LoRA Language Brain for fluent chat when available, otherwise ChatBrain fallback."""
-        reply = self._generate_hf(query)
+    def respond_chat(self, query: str, history: list[dict[str, str]] | None = None) -> dict[str, Any]:
+        """Use Qwen2.5-0.5B for natural context-aware chat when loaded, otherwise ChatBrain fallback."""
+        reply = self._generate_hf(
+            query,
+            max_tokens=110,
+            history=history,
+            use_adapter=False,
+            conversational=True,
+        )
         if reply:
             return {
                 "status": "chat",
                 "domain": "conversation",
                 "translator_source": "lora_language",
-                "latex": r"\text{CROP Modular Multi-Brain Engine}",
-                "spec_summary": "Conversational Assistant (Open-Weights LoRA)",
+                "latex": "",
+                "spec_summary": "Conversational Assistant (Qwen2.5-0.5B)",
                 "explanation": reply,
                 "thought_steps": [
-                    "Controller classified intent as conversational",
-                    "Generated response via Qwen2.5-0.5B LoRA Language Brain (zero math fabrication)",
+                    "Identified conversational message",
+                    "Generated natural response with Qwen2.5-0.5B Language Brain",
                 ],
             }
-        return super().respond_chat(query)
+        return super().respond_chat(query, history=history)
 
     def explain_concept(self, query: str, entry: ConceptEntry | None = None) -> dict[str, Any]:
         """Use LoRA Language Brain grounded in verified encyclopedia facts while keeping LaTeX immutable."""

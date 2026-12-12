@@ -55,6 +55,11 @@ def test_router_chat_concept_math_hybrid_and_firewall() -> None:
     assert r_chat["route"] == "CHAT"
     assert r_chat["status"] == "chat"
 
+    r_heya = router.handle("heya")
+    r_how = router.handle("how are you", history=[{"role": "user", "content": "heya"}, {"role": "assistant", "content": r_heya["explanation"]}])
+    assert r_how["route"] == "CHAT"
+    assert r_heya["explanation"] != r_how["explanation"]
+
     r_concept = router.handle("What is Mantel's theorem?")
     assert r_concept["route"] == "CONCEPT"
     assert r_concept["status"] == "concept"

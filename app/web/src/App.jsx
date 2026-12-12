@@ -167,6 +167,14 @@ export default function App() {
     };
 
     let targetId = activeChatId;
+    const recentHistory = (activeChat?.messages || [])
+      .filter(m => !m.loading && (m.role === 'user' || m.explanation || m.text))
+      .slice(-6)
+      .map(m => ({
+        role: m.role,
+        content: m.role === 'user' ? m.text : (m.explanation || m.text || '')
+      }));
+
     if (!targetId) {
       targetId = `chat-${Date.now()}`;
       const title = q.length > 42 ? `${q.slice(0, 42)}…` : q;
@@ -201,7 +209,8 @@ export default function App() {
         body: JSON.stringify({
           question: q,
           model: model?.key || 'crop-20m',
-          effort: effort || 'Medium'
+          effort: effort || 'Medium',
+          history: recentHistory
         }),
         signal: abortRef.current.signal
       });

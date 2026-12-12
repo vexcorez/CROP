@@ -300,15 +300,29 @@ class ChatBrain:
         decoded = self.tokenizer.decode(out_ids)
         return decoded if len(decoded) >= 8 else None
 
-    def respond_chat(self, query: str) -> dict[str, Any]:
+    def respond_chat(self, query: str, history: list[dict[str, str]] | None = None) -> dict[str, Any]:
         """Handle greetings, small talk, and CROP capability questions without fabricating math."""
         low = query.lower().strip()
         mode = "neural_chat" if self.model is not None else "grounded_chat"
         neural_draft = self._neural_phrase(low, "<TASK_CHAT>")
 
-        if any(w in low for w in ("thank", "thx", "awesome", "cool", "nice")):
+        if any(w in low for w in ("how are you", "how r u", "hows it going", "how's it going", "how are u")):
             msg = (
-                "Glad to help! Feel free to test another theorem, a calculus problem, or click `/conjecture` to invent new bounds."
+                "Doing great, thanks for asking! How's your math or research going today? "
+                "Drop an equation, function to plot, or graph-theory statement anytime."
+            )
+        elif any(w in low for w in ("who are you", "what are you", "your name")):
+            msg = (
+                "I'm CROP AI — a modular neuro-symbolic math assistant. I pair a neural language and proof router "
+                "with exact SymPy + 50-digit verification so answers are never guessed."
+            )
+        elif any(w in low for w in ("what's up", "whats up", "sup")):
+            msg = "All systems ready! Got a function to plot, an integral to compute, or a conjecture to test?"
+        elif any(w in low for w in ("bye", "goodbye", "see ya", "goodnight")):
+            msg = "See you later! Reach back out anytime you want to explore or verify math."
+        elif any(w in low for w in ("thank", "thx", "awesome", "cool", "nice")):
+            msg = (
+                "Glad to help! Feel free to test another theorem, plot a curve, or click `/conjecture` to invent new bounds."
             )
         elif any(w in low for w in ("help", "what can you do", "commands", "how to use", "examples")):
             msg = (
@@ -321,8 +335,10 @@ class ChatBrain:
                 "• Explain mathematical theorems (`What is Mantel's theorem?`)"
             )
         else:
-            greet = neural_draft if (neural_draft and "crop" in neural_draft.lower()) else (
-                "Hello! I'm CROP AI — ask me any math question, plot a function, or test a theorem."
+            greet = (
+                neural_draft
+                if (neural_draft and "crop" in neural_draft.lower() and not history)
+                else "Hey there! I'm CROP AI — ask me any math question, plot a function, or test a theorem."
             )
             msg = (
                 f"{greet}\n\n"
