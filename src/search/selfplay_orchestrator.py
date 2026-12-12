@@ -31,6 +31,7 @@ from src.kernel.evaluator import (
     build_screening_battery,
     evaluate_batch,
 )
+from src.kernel.lemma_bank import LemmaBank
 from src.model.transformer import (
     CROPModelConfig,
     CROPTransformer,
@@ -278,6 +279,8 @@ class SelfPlayOrchestrator:
             seed=seed,
         )
 
+        self.lemma_bank = LemmaBank()
+        self.lemma_bank.load_discoveries_dir(self.discoveries_dir)
         mcts_cfg = self.cfg.get("mcts_prover", {})
         self.prover = MCTSProver(
             model=self.model,
@@ -288,6 +291,7 @@ class SelfPlayOrchestrator:
             dirichlet_eps=float(mcts_cfg.get("dirichlet_eps", 0.25)),
             timeout_sec=float(mcts_cfg.get("timeout_sec_per_conjecture", 15.0)),
             seed=seed,
+            lemma_bank=self.lemma_bank,
         )
         self.battery = build_screening_battery(seed=seed, target_size=500)
         self.seen_hashes: set[str] = set()
@@ -589,6 +593,7 @@ class SelfPlayOrchestrator:
                 proof_res = self.prover.prove(spec, simulations=mcts_sims)
                 if proof_res.proved:
                     proved_cnt += 1
+                    self.lemma_bank.register(spec, source_id=str(cand["id"]))
                     self.replay.add_lm(encode_conjecture(spec, mode="CONJECTURE"))
                     for ex in proof_res.training_examples:
                         self.replay.add_prove(ex["input_ids"], ex["policy_target"], ex["value"])

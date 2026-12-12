@@ -26,6 +26,7 @@ from src.chat.model import ChatBrain, ChatBrainTransformer, ChatConfig, ChatToke
 from src.controller.model import ControllerConfig, ControllerNet, ControllerTokenizer
 from src.controller.router import ControllerRouter
 from src.dsl.ast_nodes import DSLParseError
+from src.language.engine import LocalLanguageBrain
 from src.model.transformer import CROPModelConfig, CROPTransformer
 from src.narrator.model import NarratorConfig, NarratorTransformer
 from src.narrator.translator import NarratorBrain
@@ -66,6 +67,8 @@ class CROPEngineState:
         self.controller_tokenizer = ControllerTokenizer()
         self.chat_model: ChatBrainTransformer | None = None
         self.chat_tokenizer = ChatTokenizer()
+        self.lora_adapter_path: str | None = None
+        self.language_brain: LocalLanguageBrain | None = None
         self.math_weights_path: str | None = None
         self.narrator_weights_path: str | None = None
         self.controller_weights_path: str | None = None
@@ -104,6 +107,20 @@ class CROPEngineState:
                     except (ValueError, RuntimeError, FileNotFoundError):
                         continue
 
+        for rel_lora in ("checkpoints/language_lora", "checkpoints/unified/language_lora"):
+            cand_dir = self.repo_root / rel_lora
+            if (cand_dir / "adapter_config.json").is_file():
+                brain = LocalLanguageBrain(
+                    adapter_dir=cand_dir,
+                    chat_model=self.chat_model,
+                    tokenizer=self.chat_tokenizer,
+                    device=self.device,
+                )
+                if brain.load():
+                    self.language_brain = brain
+                    self.lora_adapter_path = str(cand_dir)
+                    break
+
     def scan_checkpoints(self) -> list[str]:
         found: list[str] = []
         for folder_name in ("checkpoints", "data", "models"):
@@ -124,6 +141,9 @@ class CROPEngineState:
             "narrator_loaded": self.narrator_model is not None,
             "controller_loaded": self.controller_model is not None,
             "chat_loaded": self.chat_model is not None,
+            "lora_language_loaded": bool(self.language_brain and self.language_brain.is_loaded),
+            "lora_adapter_path": self.lora_adapter_path,
+            "lora_base_model": self.language_brain.base_model if self.language_brain else None,
             "math_weights": self.math_weights_path,
             "narrator_weights": self.narrator_weights_path,
             "controller_weights": self.controller_weights_path,
@@ -230,10 +250,16 @@ class CROPEngineState:
         use_nar = self.narrator_model if model_choice != "kernel-only" else None
         use_math = self.math_model if model_choice != "kernel-only" else None
 
+        active_chat_brain = (
+            self.language_brain
+            if (self.language_brain is not None and model_choice != "kernel-only")
+            else ChatBrain(model=use_chat, tokenizer=self.chat_tokenizer, device=self.device)
+        )
+
         router = ControllerRouter(
             controller_model=use_ctrl,
             controller_tokenizer=self.controller_tokenizer,
-            chat_brain=ChatBrain(model=use_chat, tokenizer=self.chat_tokenizer, device=self.device),
+            chat_brain=active_chat_brain,
             narrator_brain=NarratorBrain(model=use_nar, tokenizer=self.narrator_tokenizer, device=self.device),
             math_model=use_math,
             repo_root=self.repo_root,

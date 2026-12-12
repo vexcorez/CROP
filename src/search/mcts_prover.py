@@ -15,6 +15,7 @@ import torch.nn.functional as F
 from src.data.synthetic_factory import sympy_goal_to_tokens, tactic_token_to_index
 from src.dsl.ast_nodes import ConjectureSpec
 from src.dsl.tokenizer import encode_conjecture, get_vocab_tokens
+from src.kernel.lemma_bank import LemmaBank
 from src.kernel.tactics import ProofEnv
 
 _NUM_TACTICS = len(get_vocab_tokens("tactic"))
@@ -55,6 +56,7 @@ class MCTSProver:
         dirichlet_eps: float = 0.25,
         timeout_sec: float = 15.0,
         seed: int = 42,
+        lemma_bank: LemmaBank | None = None,
     ) -> None:
         self.model = model
         self.device = torch.device(device)
@@ -64,6 +66,7 @@ class MCTSProver:
         self.dirichlet_eps = dirichlet_eps
         self.timeout_sec = timeout_sec
         self.rng = np.random.default_rng(seed)
+        self.lemma_bank = lemma_bank
 
     @torch.no_grad()
     def _evaluate_state(
@@ -135,6 +138,15 @@ class MCTSProver:
         deadline = time.perf_counter() + self.timeout_sec
         root_env = ProofEnv(spec)
         root_priors, _, root_ids = self._evaluate_state(spec, root_env, is_root=True)
+        if self.lemma_bank is not None and self.lemma_bank.try_close_by_lemma(spec) is not None:
+            dist = np.zeros(_NUM_TACTICS, dtype=np.float32)
+            dist[tactic_token_to_index("TAC_CLOSE_DOMAIN")] = 1.0
+            return ProofResult(
+                proved=True,
+                tactics=["TAC_CLOSE_DOMAIN"],
+                training_examples=[{"input_ids": root_ids, "policy_target": dist.tolist(), "value": 1.0}],
+                simulations=1,
+            )
         if not root_env.legal_actions():
             return ProofResult(proved=False, tactics=[], training_examples=[], simulations=0)
 

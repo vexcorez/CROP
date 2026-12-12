@@ -1,0 +1,43 @@
+selfplay:
+  seed: 42
+  precision: "bfloat16"
+  epochs: 15
+  max_wall_minutes: 90
+  drive_checkpoint_dir: "/content/drive/MyDrive/crop_checkpoints/v2_unified"
+
+  conjecture_gen:
+    samples_per_epoch: 80
+    temperature: 0.90
+    top_p: 0.92
+    max_new_tokens: 48
+    min_novelty_jaccard: 0.25
+    allow_tier2_prob: 0.20
+
+  refuter_rl:
+    node_schedule: [8, 10, 12, 16, 20]
+    population_size: 256
+    elite_fraction: 0.10
+    generations_per_order: 15
+    smoothing_alpha: 0.70
+    mutation_rate: 0.05
+    max_tier2_nodes: 22
+
+  extremal_opt:
+    enabled_on_survivors: true
+    top_k_sharp_graphs: 10
+    sharpness_threshold: 0.05
+    saliency_samples: 128
+
+  mcts_prover:
+    simulations_per_move: 96
+    max_proof_depth: 12
+    c_puct: 1.5
+    dirichlet_alpha: 0.3
+    dirichlet_eps: 0.25
+    timeout_sec_per_conjecture: 12.0
+
+  trainer_update:
+    replay_buffer_size: 50000
+    gradient_steps_per_epoch: 250
+    batch_size: 128
+    learning_rate: 1.0e-4

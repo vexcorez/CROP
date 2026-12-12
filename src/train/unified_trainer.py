@@ -30,6 +30,7 @@ from src.controller.model import (
     ControllerNet,
     ControllerTokenizer,
 )
+from src.language.train_lora import DEFAULT_BASE_MODEL, train_lora_language_brain
 from src.model.transformer import CROPModelConfig, CROPTransformer
 from src.narrator.model import NarratorConfig, NarratorTransformer
 from src.narrator.vocab import NarratorTokenizer
@@ -161,6 +162,10 @@ def run_unified_training(
     max_wall_minutes: float | None = 60.0,
     resume: str | None = "latest",
     skip_selfplay: bool = False,
+    train_lora_language: bool = False,
+    lora_base_model: str = DEFAULT_BASE_MODEL,
+    lora_epochs: int = 3,
+    lora_samples: int = 1600,
     dry_run: bool = False,
     seed: int = 42,
 ) -> dict[str, Any]:
@@ -235,6 +240,19 @@ def run_unified_training(
             resume=resume,
         )
 
+    if train_lora_language:
+        lora_summary = train_lora_language_brain(
+            output_dir=ckpt_dir / "language_lora",
+            base_model=lora_base_model,
+            num_samples=32 if dry_run else lora_samples,
+            epochs=1 if dry_run else lora_epochs,
+            targets_path=Path(targets_path),
+            dry_run=dry_run,
+            seed=seed,
+        )
+    else:
+        lora_summary = {"skipped": True}
+
     param_counts = {
         "controller_params": ctrl_model.count_parameters(),
         "chat_params": chat_model.count_parameters(),
@@ -248,12 +266,14 @@ def run_unified_training(
         "controller": ctrl_metrics,
         "chat": chat_metrics,
         "selfplay": sp_summary,
+        "lora_language": lora_summary,
         "param_counts": param_counts,
         "artifacts": {
             "controller_weights": str(ctrl_path),
             "chat_weights": str(chat_path),
             "math_checkpoint": str(ckpt_dir / "latest.pt"),
             "narrator_weights": str(ckpt_dir / "narrator_weights.pt"),
+            "language_lora": str(ckpt_dir / "language_lora") if train_lora_language else None,
         },
     }
     (ckpt_dir / "unified_manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -274,6 +294,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-wall-minutes", type=float, default=60.0)
     parser.add_argument("--resume", type=str, default="latest")
     parser.add_argument("--skip-selfplay", action="store_true")
+    parser.add_argument("--train-lora-language", action="store_true")
+    parser.add_argument("--lora-base-model", type=str, default=DEFAULT_BASE_MODEL)
+    parser.add_argument("--lora-epochs", type=int, default=3)
+    parser.add_argument("--lora-samples", type=int, default=1600)
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args(argv)
@@ -291,6 +315,10 @@ def main(argv: list[str] | None = None) -> int:
         max_wall_minutes=args.max_wall_minutes,
         resume=args.resume,
         skip_selfplay=args.skip_selfplay,
+        train_lora_language=args.train_lora_language,
+        lora_base_model=args.lora_base_model,
+        lora_epochs=args.lora_epochs,
+        lora_samples=args.lora_samples,
         dry_run=args.dry_run,
         seed=args.seed,
     )

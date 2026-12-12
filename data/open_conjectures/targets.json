@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "2.0.0",
   "conjectures": [
     {
       "id": "T01_rayleigh_handshake",
@@ -71,6 +71,286 @@
       "description": "Exploratory spectral-topological test: H(G) <= R(G) + 1/2 on connected graphs (screen for sharp bounds or counterexamples)",
       "graph_class": "CLASS_CONN",
       "prefix_tokens": ["LEQ", "HARMONIC", "ADD", "RANDIC", "C_HALF"]
+    },
+    {
+      "id": "T06_perron_delta_upper",
+      "group": "benchmark_true",
+      "description": "Perron-Frobenius bound: lambda_1 <= Delta",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "LAM_1", "D_MAX"]
+    },
+    {
+      "id": "T07_mantel_trifree",
+      "group": "benchmark_true",
+      "description": "Mantel's theorem on triangle-free graphs: m <= n^2 / 4",
+      "graph_class": "CLASS_TRIFREE",
+      "prefix_tokens": ["LEQ", "M", "DIV", "POW2", "N", "C_4"]
+    },
+    {
+      "id": "T08_mcclelland_energy",
+      "group": "benchmark_true",
+      "description": "McClelland's inequality: E(G) <= sqrt(2 * m * n)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "ENERGY", "SQRT", "MUL", "C_2", "MUL", "M", "N"]
+    },
+    {
+      "id": "T09_randic_upper",
+      "group": "benchmark_true",
+      "description": "Randic index upper bound: R(G) <= n / 2",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "RANDIC", "DIV", "N", "C_2"]
+    },
+    {
+      "id": "T10_matching_upper",
+      "group": "benchmark_true",
+      "description": "Maximum matching vertex capacity: 2 * nu(G) <= n",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "MUL", "C_2", "MATCHING", "N"]
+    },
+    {
+      "id": "T11_diameter_radius",
+      "group": "benchmark_true",
+      "description": "Metric triangle bound: D(G) <= 2 * r(G)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "DIAM", "MUL", "C_2", "RAD"]
+    },
+    {
+      "id": "T12_radius_diameter_low",
+      "group": "benchmark_true",
+      "description": "Radius never exceeds diameter: r(G) <= D(G)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "RAD", "DIAM"]
+    },
+    {
+      "id": "T13_degree_min_avg",
+      "group": "benchmark_true",
+      "description": "Minimum degree never exceeds average degree: delta <= d_avg",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "D_MIN", "D_AVG"]
+    },
+    {
+      "id": "T14_degree_avg_max",
+      "group": "benchmark_true",
+      "description": "Average degree never exceeds maximum degree: d_avg <= Delta",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "D_AVG", "D_MAX"]
+    },
+    {
+      "id": "T15_tree_edge_exact",
+      "group": "benchmark_true",
+      "description": "Tree edge bound: m <= n - 1 on trees",
+      "graph_class": "CLASS_TREE",
+      "prefix_tokens": ["LEQ", "M", "SUB", "N", "C_1"]
+    },
+    {
+      "id": "T16_wilf_chromatic_spectral",
+      "group": "benchmark_true",
+      "description": "Wilf's theorem: chi(G) <= lambda_1 + 1",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "CHI", "ADD", "LAM_1", "C_1"]
+    },
+    {
+      "id": "T17_clique_chromatic",
+      "group": "benchmark_true",
+      "description": "Clique lower bound on chromatic number: omega(G) <= chi(G)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "OMEGA", "CHI"]
+    },
+    {
+      "id": "T18_alpha_chi_lower",
+      "group": "benchmark_true",
+      "description": "Color class size bound: n <= alpha(G) * chi(G)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "N", "MUL", "ALPHA", "CHI"]
+    },
+    {
+      "id": "T19_spectral_edge_upper",
+      "group": "benchmark_true",
+      "description": "Stanley / Hong adjacency spectral edge bound: lambda_1 <= sqrt(2m)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "LAM_1", "SQRT", "MUL", "C_2", "M"]
+    },
+    {
+      "id": "T20_complete_edge_cap",
+      "group": "benchmark_true",
+      "description": "Simple graph edge cap: 2m <= n * (n - 1)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "MUL", "C_2", "M", "MUL", "N", "SUB", "N", "C_1"]
+    },
+    {
+      "id": "R04_spectral_threehalves_davg",
+      "group": "benchmark_refutable",
+      "description": "Star trap: lambda_1 <= (3/2) * d_avg (fails at n >= 8 star)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "LAM_1", "MUL", "C_THREEHALVES", "D_AVG"]
+    },
+    {
+      "id": "R05_energy_le_edges",
+      "group": "benchmark_refutable",
+      "description": "Tight energy test: E(G) <= m",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "ENERGY", "M"]
+    },
+    {
+      "id": "R06_laplacian_twice_avg",
+      "group": "benchmark_refutable",
+      "description": "Laplacian spectral radius vs twice average degree: mu_n <= 2 * d_avg",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "MU_N", "MUL", "C_2", "D_AVG"]
+    },
+    {
+      "id": "R07_tree_diam_threehalves_rad",
+      "group": "benchmark_refutable",
+      "description": "Tighter tree metric conjecture: D(G) <= (3/2) * r(G) (fails on paths)",
+      "graph_class": "CLASS_TREE",
+      "prefix_tokens": ["LEQ", "DIAM", "MUL", "C_THREEHALVES", "RAD"]
+    },
+    {
+      "id": "R08_chromatic_le_avg_degree",
+      "group": "benchmark_refutable",
+      "description": "False Brooks-like claim: chi(G) <= d_avg",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "CHI", "D_AVG"]
+    },
+    {
+      "id": "R09_alpha_le_omega",
+      "group": "benchmark_refutable",
+      "description": "False Ramsey-like claim: alpha(G) <= omega(G)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "ALPHA", "OMEGA"]
+    },
+    {
+      "id": "R10_general_mantel_false",
+      "group": "benchmark_refutable",
+      "description": "Mantel without triangle-free hypothesis: m <= n^2 / 4 (broken by K_3)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "M", "DIV", "POW2", "N", "C_4"]
+    },
+    {
+      "id": "R11_bipartite_lam1_plus1_le_m",
+      "group": "benchmark_refutable",
+      "description": "Bipartite edge test: lambda_1 + 1 <= m (broken by P_3)",
+      "graph_class": "CLASS_BIP",
+      "prefix_tokens": ["LEQ", "ADD", "LAM_1", "C_1", "M"]
+    },
+    {
+      "id": "R12_spectral_twice_davg",
+      "group": "benchmark_refutable",
+      "description": "High-order star trap: lambda_1 <= 2 * d_avg (fails at n >= 16 star)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "LAM_1", "MUL", "C_2", "D_AVG"]
+    },
+    {
+      "id": "R13_energy_le_sqrt_mn",
+      "group": "benchmark_refutable",
+      "description": "Over-tightened McClelland test: E(G) <= sqrt(m * n)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "ENERGY", "SQRT", "MUL", "M", "N"]
+    },
+    {
+      "id": "R14_wiener_le_two_n_sq",
+      "group": "benchmark_refutable",
+      "description": "Cubic growth test for Wiener index: W(G) <= 2 * n^2 (fails on long paths)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "WIENER", "MUL", "C_2", "POW2", "N"]
+    },
+    {
+      "id": "R15_spec_gap_le_one",
+      "group": "benchmark_refutable",
+      "description": "False spectral gap cap: lambda_1 - lambda_2 <= 1",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "SPEC_GAP", "C_1"]
+    },
+    {
+      "id": "R16_mu2_ge_half_dmin",
+      "group": "benchmark_refutable",
+      "description": "False bottleneck bound: (1/2) * delta <= mu_2 (broken by barbell graphs)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "MUL", "C_HALF", "D_MIN", "MU_2"]
+    },
+    {
+      "id": "R17_planar_dom_le_rad",
+      "group": "benchmark_refutable",
+      "description": "Planar domination vs radius test: gamma(G) <= r(G)",
+      "graph_class": "CLASS_PLANAR",
+      "prefix_tokens": ["LEQ", "DOM", "RAD"]
+    },
+    {
+      "id": "R18_trifree_lam1_le_davg_plus1",
+      "group": "benchmark_refutable",
+      "description": "Triangle-free star trap: lambda_1 <= d_avg + 1 (broken by K_{1,n-1})",
+      "graph_class": "CLASS_TRIFREE",
+      "prefix_tokens": ["LEQ", "LAM_1", "ADD", "D_AVG", "C_1"]
+    },
+    {
+      "id": "F03_nosal_trifree",
+      "group": "frontier_targets",
+      "description": "Nosal's theorem target: lambda_1 <= sqrt(m) for triangle-free graphs",
+      "graph_class": "CLASS_TRIFREE",
+      "prefix_tokens": ["LEQ", "LAM_1", "SQRT", "M"]
+    },
+    {
+      "id": "F04_harmonic_half_n",
+      "group": "frontier_targets",
+      "description": "Zhong's Harmonic index theorem target: H(G) <= n / 2",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "HARMONIC", "DIV", "N", "C_2"]
+    },
+    {
+      "id": "F05_planar_avg_deg_cap",
+      "group": "frontier_targets",
+      "description": "Euler planar sparsity consequence: d_avg < 6 on connected planar graphs",
+      "graph_class": "CLASS_PLANAR",
+      "prefix_tokens": ["LT", "D_AVG", "C_6"]
+    },
+    {
+      "id": "F06_bipartite_energy_spec",
+      "group": "frontier_targets",
+      "description": "Bipartite spectral-energy target: E(G) <= 2 * lambda_1 * sqrt(n)",
+      "graph_class": "CLASS_BIP",
+      "prefix_tokens": ["LEQ", "ENERGY", "MUL", "C_2", "MUL", "LAM_1", "SQRT", "N"]
+    },
+    {
+      "id": "F07_harmonic_le_lam1",
+      "group": "frontier_targets",
+      "description": "Spectral-topological comparison: H(G) <= lambda_1 (screen for counterexamples)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "HARMONIC", "LAM_1"]
+    },
+    {
+      "id": "F08_dom_le_alpha",
+      "group": "frontier_targets",
+      "description": "Maximal independent set theorem: gamma(G) <= alpha(G)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "DOM", "ALPHA"]
+    },
+    {
+      "id": "F09_randic_le_threehalves_matching",
+      "group": "frontier_targets",
+      "description": "Chemical matching bound test: R(G) <= (3/2) * nu(G)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "RANDIC", "MUL", "C_THREEHALVES", "MATCHING"]
+    },
+    {
+      "id": "F10_tree_wiener_bounds",
+      "group": "frontier_targets",
+      "description": "Tree distance-edge scaling: W(G) <= D(G) * m",
+      "graph_class": "CLASS_TREE",
+      "prefix_tokens": ["LEQ", "WIENER", "MUL", "DIAM", "M"]
+    },
+    {
+      "id": "F11_cubic_alpha_twice_dom",
+      "group": "frontier_targets",
+      "description": "Cubic domination ratio target: alpha(G) <= 2 * gamma(G)",
+      "graph_class": "CLASS_CUBIC",
+      "prefix_tokens": ["LEQ", "ALPHA", "MUL", "C_2", "DOM"]
+    },
+    {
+      "id": "F12_clawfree_alpha_le_matching",
+      "group": "frontier_targets",
+      "description": "Claw-free independence vs matching test: alpha(G) <= nu(G)",
+      "graph_class": "CLASS_CLAWFREE",
+      "prefix_tokens": ["LEQ", "ALPHA", "MATCHING"]
     }
   ]
 }

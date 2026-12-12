@@ -115,6 +115,10 @@ def main(argv: list[str] | None = None) -> int:
     p_train.add_argument("--max-wall-minutes", type=float, default=60.0)
     p_train.add_argument("--resume", type=str, default="latest")
     p_train.add_argument("--skip-selfplay", action="store_true")
+    p_train.add_argument("--train-lora-language", action="store_true")
+    p_train.add_argument("--lora-base-model", type=str, default="Qwen/Qwen2.5-0.5B-Instruct")
+    p_train.add_argument("--lora-epochs", type=int, default=3)
+    p_train.add_argument("--lora-samples", type=int, default=1600)
     p_train.add_argument("--dry-run", action="store_true")
     p_train.add_argument("--seed", type=int, default=42)
 
@@ -259,6 +263,10 @@ def main(argv: list[str] | None = None) -> int:
             max_wall_minutes=args.max_wall_minutes,
             resume=args.resume,
             skip_selfplay=args.skip_selfplay,
+            train_lora_language=args.train_lora_language,
+            lora_base_model=args.lora_base_model,
+            lora_epochs=args.lora_epochs,
+            lora_samples=args.lora_samples,
             dry_run=args.dry_run,
             seed=args.seed,
         )
