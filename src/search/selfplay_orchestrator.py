@@ -435,7 +435,11 @@ class SelfPlayOrchestrator:
         tr_cfg = self.cfg.get("trainer_update", {})
         grad_steps = 4 if dry_run else int(tr_cfg.get("gradient_steps_per_epoch", 200))
         batch_size = 8 if dry_run else int(tr_cfg.get("batch_size", 128))
-        use_amp = self.device.type == "cuda" and self.cfg.get("precision", "bfloat16") == "bfloat16"
+        use_amp = (
+            self.device.type == "cuda"
+            and torch.cuda.is_bf16_supported()
+            and self.cfg.get("precision", "bfloat16") == "bfloat16"
+        )
 
         start_epoch = 0
         global_step = 0

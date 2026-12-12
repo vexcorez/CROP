@@ -85,7 +85,8 @@ class LocalLanguageBrain(ChatBrain):
                     pass
 
             try:
-                dtype = torch.bfloat16 if self.device.type == "cuda" else torch.float32
+                use_bf16 = self.device.type == "cuda" and torch.cuda.is_bf16_supported()
+                dtype = torch.bfloat16 if use_bf16 else torch.float32
                 tok = AutoTokenizer.from_pretrained(str(self.adapter_dir), trust_remote_code=False)
                 base = AutoModelForCausalLM.from_pretrained(resolved_base, torch_dtype=dtype, trust_remote_code=False)
                 peft_model = PeftModel.from_pretrained(base, str(self.adapter_dir)).to(self.device)

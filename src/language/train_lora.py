@@ -58,7 +58,7 @@ def train_lora_language_brain(
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    use_bf16 = device.type == "cuda"
+    use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
     dtype = torch.bfloat16 if use_bf16 else torch.float32
 
     tokenizer = AutoTokenizer.from_pretrained(base_model, trust_remote_code=False)

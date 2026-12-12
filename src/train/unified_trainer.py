@@ -174,7 +174,11 @@ def run_unified_training(
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     with Path(selfplay_config_path).open("r", encoding="utf-8") as f:
         sp_cfg = yaml.safe_load(f)
-    use_amp = device.type == "cuda" and sp_cfg.get("selfplay", sp_cfg).get("precision", "bfloat16") == "bfloat16"
+    use_amp = (
+        device.type == "cuda"
+        and torch.cuda.is_bf16_supported()
+        and sp_cfg.get("selfplay", sp_cfg).get("precision", "bfloat16") == "bfloat16"
+    )
 
     ckpt_dir = Path(checkpoint_dir)
     ckpt_dir.mkdir(parents=True, exist_ok=True)
