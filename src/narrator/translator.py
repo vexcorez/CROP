@@ -205,6 +205,14 @@ def _normalize_math_phrase(raw: str) -> str:
     s = re.sub(r"[?!]", " ", s)
     s = re.sub(r"\.(?!\d)", " ", s)
     s = re.sub(r"(?<!\d)\.(\d+)", r"0.\1", s)
+    s = re.sub(
+        r"\b(?:(?:for|in)\s+(?:any|every|all)|for|on)\s+"
+        r"(?:(?:connected|simple|finite|undirected|cubic|3-regular|regular|bipartite|"
+        r"triangle-free|triangle free|claw-free|claw free|planar)\s+)*"
+        r"(?:graphs?|trees?)\b",
+        " ",
+        s,
+    )
     for phrase in (
         "prove or disprove that",
         "prove or disprove",
@@ -506,9 +514,35 @@ class NarratorBrain:
         self.tokenizer = tokenizer if tokenizer is not None else NarratorTokenizer()
         self.device = torch.device(device)
 
+    @staticmethod
+    def _is_neural_aligned(text: str, neural_spec: ConjectureSpec) -> bool:
+        """Verify neural DSL contains the expected graph class and every explicit invariant named in text."""
+        if neural_spec.graph_class != _detect_graph_class(text):
+            return False
+        low = text.lower()
+        spec_tokens = {neural_spec.relation, *to_prefix_tokens(neural_spec.lhs), *to_prefix_tokens(neural_spec.rhs)}
+        covered_spans: list[tuple[int, int]] = []
+        for syn, inv_tok in _INV_SYNONYMS:
+            for match in re.finditer(r"(?<![A-Za-z0-9_])" + re.escape(syn) + r"(?![A-Za-z0-9_])", low):
+                s0, s1 = match.span()
+                if any(a <= s0 and s1 <= b for a, b in covered_spans):
+                    continue
+                covered_spans.append((s0, s1))
+                if inv_tok not in spec_tokens:
+                    return False
+        return True
+
     @torch.no_grad()
     def english_to_spec(self, text: str) -> tuple[ConjectureSpec, str]:
-        """Translate English to a strictly validated ConjectureSpec, returning (spec, source)."""
+        """Translate English to a strictly validated ConjectureSpec with a faithfulness gate."""
+        det_spec: ConjectureSpec | None = None
+        det_err: DSLParseError | None = None
+        try:
+            det_spec = deterministic_english_to_spec(text)
+        except DSLParseError as exc:
+            det_err = exc
+
+        neural_spec: ConjectureSpec | None = None
         if self.model is not None:
             src_ids = torch.tensor(
                 [self.tokenizer.encode_english(text, task_token="<TASK_EN2DSL>")],
@@ -521,13 +555,27 @@ class NarratorBrain:
                 try:
                     cls_tok = dsl_tokens[2]
                     rel_toks = dsl_tokens[4:-1]
-                    spec = parse_relation_prefix(rel_toks, graph_class=cls_tok)
-                    encode_conjecture(spec, mode="CONJECTURE")
-                    return spec, "neural"
+                    cand = parse_relation_prefix(rel_toks, graph_class=cls_tok)
+                    encode_conjecture(cand, mode="CONJECTURE")
+                    neural_spec = cand
                 except (DSLParseError, IndexError, KeyError):
-                    pass
+                    neural_spec = None
 
-        return deterministic_english_to_spec(text), "deterministic"
+        if det_spec is not None:
+            if neural_spec is not None and encode_conjecture(neural_spec, mode="CONJECTURE") == encode_conjecture(
+                det_spec, mode="CONJECTURE"
+            ):
+                return neural_spec, "neural_verified"
+            if self.model is not None and neural_spec is not None:
+                return det_spec, "deterministic_verified"
+            return det_spec, "deterministic"
+
+        if neural_spec is not None and self._is_neural_aligned(text, neural_spec):
+            return neural_spec, "neural"
+
+        if det_err is not None:
+            raise det_err
+        raise DSLParseError(f"Could not faithfully translate question into DSL: {text!r}")
 
     def explain_spec(self, spec: ConjectureSpec) -> str:
         """Render a ConjectureSpec into clear human-readable text + prefix summary."""

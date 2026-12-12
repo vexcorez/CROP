@@ -218,3 +218,30 @@ def test_decimal_literals_and_multipliers() -> None:
     expected_twice = parse_relation_prefix(["LEQ", "MU_N", "MUL", "C_2", "D_AVG"], graph_class="CLASS_CONN")
     assert ast_hash(spec_twice) == ast_hash(expected_twice)
 
+
+def test_cubic_preamble_and_translation_faithfulness_gate() -> None:
+    """Verify 'for any cubic graph' parses cleanly and neural DSL hallucinations are blocked."""
+    q_cubic = "For any cubic graph, is the zero forcing number at most the independence number plus 1?"
+    spec_cubic = deterministic_english_to_spec(q_cubic)
+    expected_cubic = parse_relation_prefix(["LEQ", "ZERO_FORCE", "ADD", "ALPHA", "C_1"], graph_class="CLASS_CUBIC")
+    assert ast_hash(spec_cubic) == ast_hash(expected_cubic)
+
+    q_spec = "For any connected graph, is the spectral radius at most 1.5 times the average degree?"
+    spec_spec = deterministic_english_to_spec(q_spec)
+    expected_spec = parse_relation_prefix(["LEQ", "LAM_1", "MUL", "C_THREEHALVES", "D_AVG"], graph_class="CLASS_CONN")
+    assert ast_hash(spec_spec) == ast_hash(expected_spec)
+
+    # Stub a model whose neural output emits a WRONG valid DSL (LEQ LAM_1 C_5 instead of asked formula)
+    tok = NarratorTokenizer()
+
+    class _HallucinatingModel:
+        def generate(self, _src_ids: torch.Tensor, max_new_tokens: int = 64) -> list[int]:
+            wrong_tokens = ["BOS", "CONJECTURE", "CLASS_CONN", "SEP", "LEQ", "LAM_1", "C_5", "EOS"]
+            return tok.encode_dsl_tokens(wrong_tokens)
+
+    brain = NarratorBrain(model=_HallucinatingModel(), tokenizer=tok)  # type: ignore[arg-type]
+    resolved_spec, source = brain.english_to_spec(q_spec)
+    assert source == "deterministic_verified"
+    assert ast_hash(resolved_spec) == ast_hash(expected_spec)
+
+
