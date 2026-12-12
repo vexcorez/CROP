@@ -62,6 +62,10 @@ def test_index_and_status(ui_server: tuple[str, object]) -> None:
         assert resp.headers.get("Content-Type", "").startswith("image/png")
         assert resp.read().startswith(b"\x89PNG")
 
+    with urllib.request.urlopen(f"{base_url}/crop-logo.svg", timeout=10) as resp:
+        assert resp.status == 200
+        assert "<svg" in resp.read().decode("utf-8")
+
 
 def test_ask_prove_disprove_graph_and_conjecture(ui_server: tuple[str, object]) -> None:
     """Verify prove, disprove, graph rendering PNG, and conjecture generation endpoints."""
@@ -139,6 +143,52 @@ def test_ask_prove_disprove_graph_and_conjecture(ui_server: tuple[str, object]) 
     assert hybrid_res["status"] == "disproved"
     assert hybrid_res["graph6"] in {"Bw", "C~"}
     assert float(hybrid_res["margin_50dp"]) > 1e-9
+
+
+def test_graph_lab_and_streaming_ask(ui_server: tuple[str, object]) -> None:
+    """Verify Graph Lab presets/analyzer and SSE /api/ask-stream telemetry."""
+    base_url, _state = ui_server
+
+    with urllib.request.urlopen(f"{base_url}/api/graph/presets", timeout=10) as resp:
+        assert resp.status == 200
+        presets = json.loads(resp.read().decode("utf-8"))["presets"]
+        assert len(presets) >= 8
+
+    k4_eval = _post_json(
+        f"{base_url}/api/graph/analyze",
+        {
+            "num_nodes": 4,
+            "edges": [[0, 1], [0, 2], [0, 3], [1, 2], [1, 3], [2, 3]],
+            "claim": "Is the spectral radius at most the square root of the number of edges?",
+        },
+    )
+    assert k4_eval["graph6"] == "C~"
+    assert abs(float(k4_eval["invariants"]["LAM_1"]) - 3.0) < 1e-6
+    assert k4_eval["predicates"]["cubic"] is True
+    assert k4_eval["claim_eval"]["satisfied"] is False
+    assert float(k4_eval["claim_eval"]["margin_50dp"]) > 0.55
+
+    req = urllib.request.Request(
+        f"{base_url}/api/ask-stream",
+        data=json.dumps(
+            {
+                "question": "Is the spectral radius at most the square root of the number of edges?",
+                "model": "kernel-only",
+                "effort": "Medium",
+            }
+        ).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        assert resp.status == 200
+        assert resp.headers.get("Content-Type", "").startswith("text/event-stream")
+        raw_sse = resp.read().decode("utf-8")
+    assert "event: step" in raw_sse
+    assert "event: result" in raw_sse
+    result_line = [ln for ln in raw_sse.splitlines() if ln.startswith("data:")][-1]
+    streamed_res = json.loads(result_line.removeprefix("data:").strip())
+    assert streamed_res["status"] == "disproved"
 
 
 def test_crop_ui_console_script_resolves_app_outside_repo(tmp_path: Path) -> None:

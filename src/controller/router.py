@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -178,6 +179,7 @@ class ControllerRouter:
         *,
         effort: str = "Medium",
         model_choice: str = "crop-20m",
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         import numpy as np
 
@@ -277,6 +279,7 @@ class ControllerRouter:
             math_model=use_math,
             simulations=sims,
             max_generations=gens,
+            on_progress=on_progress,
         )
         res["domain"] = "graph_theory"
         steps = [
@@ -299,6 +302,7 @@ class ControllerRouter:
         *,
         effort: str = "Medium",
         model_choice: str = "crop-20m",
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Route a user message through Controller + Verifiers + ChatBrain Firewall."""
         t0 = time.perf_counter()
@@ -307,6 +311,8 @@ class ControllerRouter:
             raise ValueError("Question cannot be empty.")
 
         route, route_source, claim, tone = self.classify_route(raw)
+        if on_progress is not None:
+            on_progress({"stage": "route", "route": route, "route_source": route_source})
 
         if route == "OUT_OF_SCOPE":
             return {
@@ -352,7 +358,11 @@ class ControllerRouter:
 
         if route == "HYBRID":
             is_gen = can_handle_general_math(claim)
-            receipt = solve_general_math(claim) if is_gen else self._run_graph_math(claim, effort=effort, model_choice=model_choice)
+            receipt = (
+                solve_general_math(claim)
+                if is_gen
+                else self._run_graph_math(claim, effort=effort, model_choice=model_choice, on_progress=on_progress)
+            )
             wrapped = self.chat_brain.wrap_verified_receipt(receipt, tone_hint=tone)
             wrapped["route"] = "HYBRID"
             wrapped["route_source"] = route_source
@@ -365,7 +375,7 @@ class ControllerRouter:
             return wrapped
 
         # GRAPH_MATH
-        res = self._run_graph_math(claim, effort=effort, model_choice=model_choice)
+        res = self._run_graph_math(claim, effort=effort, model_choice=model_choice, on_progress=on_progress)
         res["route"] = "GRAPH_MATH"
         res["route_source"] = route_source
         res["elapsed_sec"] = round(time.perf_counter() - t0, 2)

@@ -1,0 +1,112 @@
+.sv-box {
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 10px;
+  background: #141518;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sv-box--compact {
+  padding: 8px 10px;
+}
+
+.sv-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #c9cdd4;
+  flex-wrap: wrap;
+}
+
+.sv-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #9ca3af;
+  flex-shrink: 0;
+}
+
+.sv-dot--pulse {
+  background: #f3f4f6;
+  animation: sv-pulse 1.1s ease-in-out infinite;
+}
+
+@keyframes sv-pulse {
+  0%, 100% {
+    opacity: 0.4;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.sv-title {
+  font-weight: 600;
+  color: #f3f4f6;
+  letter-spacing: 0.01em;
+}
+
+.sv-headline {
+  margin-left: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  color: #9ca3af;
+}
+
+.sv-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+
+.sv-pane {
+  background: #191b1f;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sv-pane__label {
+  font-size: 11px;
+  color: #8b919b;
+}
+
+.sv-svg-graph {
+  width: 100%;
+  height: 112px;
+}
+
+.sv-edge {
+  stroke: #6b7280;
+  stroke-width: 1.4;
+}
+
+.sv-node {
+  fill: #e5e7eb;
+  stroke: #18191c;
+  stroke-width: 1.5;
+}
+
+.sv-spark {
+  width: 100%;
+  height: 112px;
+}
+
+.sv-zero-line {
+  stroke: rgba(255, 255, 255, 0.22);
+  stroke-width: 1;
+  stroke-dasharray: 4 3;
+}
+
+.sv-line {
+  stroke: #e5e7eb;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}

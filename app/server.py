@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import mimetypes
 import threading
 import urllib.parse
 import webbrowser
+from collections.abc import Callable
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,10 +28,15 @@ from src.chat.model import ChatBrain, ChatBrainTransformer, ChatConfig, ChatToke
 from src.controller.model import ControllerConfig, ControllerNet, ControllerTokenizer
 from src.controller.router import ControllerRouter
 from src.dsl.ast_nodes import DSLParseError
+from src.dsl.tokenizer import to_latex, to_prefix_tokens
+from src.kernel.evaluator import audit_counterexample, evaluate_batch
+from src.kernel.invariants_exact import compute_tier2
+from src.kernel.invariants_fast import compute_tier1
+from src.kernel.predicates import PREDICATES
 from src.language.engine import LocalLanguageBrain
 from src.model.transformer import CROPModelConfig, CROPTransformer
 from src.narrator.model import NarratorConfig, NarratorTransformer
-from src.narrator.translator import NarratorBrain
+from src.narrator.translator import NarratorBrain, deterministic_english_to_spec
 from src.narrator.vocab import NarratorTokenizer
 from src.utils.telemetry import strip_compiled_prefix
 
@@ -238,7 +245,11 @@ class CROPEngineState:
 
         return self.get_status()
 
-    def handle_ask(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def handle_ask(
+        self,
+        payload: dict[str, Any],
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
+    ) -> dict[str, Any]:
         raw_q = str(payload.get("question", "")).strip()
         if not raw_q:
             raise ValueError("Question cannot be empty.")
@@ -264,33 +275,33 @@ class CROPEngineState:
             math_model=use_math,
             repo_root=self.repo_root,
         )
-        return router.handle(raw_q, effort=effort, model_choice=model_choice)
+        return router.handle(raw_q, effort=effort, model_choice=model_choice, on_progress=on_progress)
 
 
 def render_dark_graph_png(g6: str) -> bytes:
-    """Render a canonical graph6 string into a dark-theme PNG buffer."""
+    """Render a canonical graph6 string into a flat charcoal & off-white PNG buffer."""
     G = nx.from_graph6_bytes(g6.strip().encode("ascii"))
     named = identify_named_graph(G)
     fig, ax = plt.subplots(figsize=(4.4, 3.6), dpi=160)
-    fig.patch.set_facecolor("#121118")
-    ax.set_facecolor("#121118")
+    fig.patch.set_facecolor("#18191c")
+    ax.set_facecolor("#18191c")
 
     pos = nx.spring_layout(G, seed=42) if G.number_of_nodes() > 6 else nx.circular_layout(G)
-    nx.draw_networkx_edges(G, pos=pos, ax=ax, edge_color="#64748b", width=1.6, alpha=0.85)
+    nx.draw_networkx_edges(G, pos=pos, ax=ax, edge_color="#6b7280", width=1.6, alpha=0.88)
     nx.draw_networkx_nodes(
         G,
         pos=pos,
         ax=ax,
-        node_color="#8b5cf6",
-        edgecolors="#ddd6fe",
-        linewidths=1.2,
+        node_color="#e5e7eb",
+        edgecolors="#525760",
+        linewidths=1.4,
         node_size=360,
     )
-    nx.draw_networkx_labels(G, pos=pos, ax=ax, font_color="#ffffff", font_size=8, font_weight="bold")
+    nx.draw_networkx_labels(G, pos=pos, ax=ax, font_color="#111214", font_size=8, font_weight="bold")
     title = f"{g6}  (n={G.number_of_nodes()}, m={G.number_of_edges()})"
     if named is not None:
         title += f"  •  {named.name}"
-    ax.set_title(title, color="#e4e4e7", fontsize=9.5, pad=8)
+    ax.set_title(title, color="#e5e7eb", fontsize=9.5, pad=8)
     ax.axis("off")
 
     buf = io.BytesIO()
@@ -298,6 +309,161 @@ def render_dark_graph_png(g6: str) -> bytes:
     fig.savefig(buf, format="png", facecolor=fig.get_facecolor(), bbox_inches="tight")
     plt.close(fig)
     return buf.getvalue()
+
+
+def _normalize_positions(G: nx.Graph, layout: str = "spring") -> list[dict[str, float]]:
+    if G.number_of_nodes() == 0:
+        return []
+    if layout == "circular" or G.number_of_nodes() <= 6:
+        pos = nx.circular_layout(G)
+    elif layout == "bipartite":
+        pos = nx.spring_layout(G, seed=42)
+    else:
+        pos = nx.spring_layout(G, seed=42)
+    xs = [float(pos[v][0]) for v in sorted(G.nodes())]
+    ys = [float(pos[v][1]) for v in sorted(G.nodes())]
+    min_x, max_x = min(xs), max(xs)
+    min_y, max_y = min(ys), max(ys)
+    span_x = max(1e-6, max_x - min_x)
+    span_y = max(1e-6, max_y - min_y)
+    coords: list[dict[str, float]] = []
+    for v in sorted(G.nodes()):
+        nx_val = 0.14 + 0.72 * ((float(pos[v][0]) - min_x) / span_x)
+        ny_val = 0.14 + 0.72 * ((float(pos[v][1]) - min_y) / span_y)
+        coords.append({"id": float(v), "x": round(nx_val, 4), "y": round(ny_val, 4)})
+    return coords
+
+
+def get_graph_presets() -> list[dict[str, Any]]:
+    """Return canonical preset graphs with normalized coordinates for the Graph Lab editor."""
+    specs: list[tuple[str, str, str, nx.Graph, str]] = [
+        ("k4", "K_4", "Complete graph on 4 vertices (lambda_1=3, breaks sqrt(m))", nx.complete_graph(4), "circular"),
+        ("petersen", "Petersen", "Classic cubic snark (n=10, m=15, alpha=4)", nx.petersen_graph(), "circular"),
+        ("k33", "K_{3,3}", "Complete bipartite cubic graph (sharp witness for Nosal)", nx.complete_bipartite_graph(3, 3), "circular"),
+        ("star8", "Star K_{1,7}", "8-vertex hub star (breaks lambda_1 <= 1.5*d_avg)", nx.star_graph(7), "spring"),
+        ("cube", "Cube Q_3", "3-cube regular bipartite graph (n=8, m=12)", nx.hypercube_graph(3), "spring"),
+        ("wheel7", "Wheel W_7", "Hub connected to 6-cycle (n=7, m=12)", nx.wheel_graph(7), "spring"),
+        ("cycle6", "Cycle C_6", "2-regular bipartite cycle (n=6, m=6)", nx.cycle_graph(6), "circular"),
+        ("barbell", "Barbell(4,2)", "Two K_4 cliques joined by P_2 (small mu_2)", nx.barbell_graph(4, 2), "spring"),
+    ]
+    presets: list[dict[str, Any]] = []
+    for pid, name, desc, raw_g, lay in specs:
+        G = nx.convert_node_labels_to_integers(raw_g, ordering="sorted")
+        if pid == "petersen":
+            # Crisp concentric 5-star Petersen layout
+            coords = []
+            for i in range(5):
+                ang = -math.pi / 2 + 2 * math.pi * i / 5
+                coords.append({"id": i, "x": round(0.5 + 0.36 * math.cos(ang), 4), "y": round(0.5 + 0.36 * math.sin(ang), 4)})
+            for i in range(5):
+                ang = -math.pi / 2 + 2 * math.pi * i / 5
+                coords.append({"id": 5 + i, "x": round(0.5 + 0.17 * math.cos(ang), 4), "y": round(0.5 + 0.17 * math.sin(ang), 4)})
+        else:
+            coords = [
+                {"id": int(item["id"]), "x": item["x"], "y": item["y"]}
+                for item in _normalize_positions(G, layout=lay)
+            ]
+        presets.append(
+            {
+                "id": pid,
+                "name": name,
+                "description": desc,
+                "num_nodes": G.number_of_nodes(),
+                "nodes": coords,
+                "edges": [[int(u), int(v)] for u, v in G.edges()],
+            }
+        )
+    return presets
+
+
+def analyze_custom_graph(payload: dict[str, Any]) -> dict[str, Any]:
+    """Compute graph6, class predicates, all 25 Tier-1/Tier-2 invariants, and optional live claim audit."""
+    num_nodes = int(payload.get("num_nodes", 0))
+    if num_nodes < 0 or num_nodes > 40:
+        raise ValueError("Graph Lab supports 0 to 40 vertices.")
+
+    G = nx.Graph()
+    G.add_nodes_from(range(num_nodes))
+    for edge in payload.get("edges", []):
+        if not isinstance(edge, (list, tuple)) or len(edge) != 2:
+            raise ValueError(f"Invalid edge entry: {edge!r}")
+        u, v = int(edge[0]), int(edge[1])
+        if u < 0 or v < 0 or u >= num_nodes or v >= num_nodes:
+            raise ValueError(f"Edge ({u}, {v}) out of range for {num_nodes} vertices.")
+        if u == v:
+            raise ValueError("Self-loops are not permitted in simple graphs.")
+        G.add_edge(u, v)
+
+    g6 = nx.to_graph6_bytes(G, header=False).decode("ascii").strip() if num_nodes >= 1 else ""
+    named = identify_named_graph(G) if num_nodes >= 3 else None
+
+    predicates = {
+        cls_tok.removeprefix("CLASS_").lower(): bool(fn(G))
+        for cls_tok, fn in PREDICATES.items()
+    }
+    connected_ok = bool(predicates.get("conn", False))
+
+    invariants: dict[str, float | int | None] = {}
+    if connected_ok:
+        tier1 = compute_tier1(G)
+        for k, val in tier1.items():
+            invariants[k] = (
+                round(val) if k in {"N", "M", "D_MAX", "D_MIN", "DIAM", "RAD", "MATCHING", "TRIANGLES"} else round(val, 6)
+            )
+        if num_nodes <= 18:
+            tier2 = compute_tier2(G, timeout_sec=2.0)
+            invariants.update(tier2)
+
+    claim_eval: dict[str, Any] | None = None
+    claim_raw = str(payload.get("claim", "")).strip()
+    if claim_raw:
+        spec = deterministic_english_to_spec(claim_raw)
+        pred_fn = PREDICATES[spec.graph_class]
+        matches_cls = bool(pred_fn(G))
+        claim_eval = {
+            "latex": to_latex(spec),
+            "graph_class": spec.graph_class,
+            "prefix_tokens": [spec.relation] + to_prefix_tokens(spec.lhs) + to_prefix_tokens(spec.rhs),
+            "predicate_match": matches_cls,
+            "satisfied": True,
+            "margin": 0.0,
+            "margin_50dp": "0",
+            "reason": "",
+        }
+        if not connected_ok:
+            claim_eval["predicate_match"] = False
+            claim_eval["reason"] = "Graph must be connected with at least 3 vertices to evaluate CROP conjectures."
+        elif not matches_cls:
+            claim_eval["reason"] = f"Precondition unmet: graph does not satisfy {spec.graph_class} (trivially vacuous)."
+        else:
+            eval_res = evaluate_batch(spec, [G], eps=1e-7)[0]
+            if not eval_res.valid:
+                claim_eval["reason"] = "Invariant domain or solver timeout prevented evaluating this formula on G."
+            elif eval_res.is_counterexample:
+                verdict = audit_counterexample(spec, G, eps=1e-9)
+                claim_eval["satisfied"] = not verdict.verified
+                claim_eval["margin"] = float(eval_res.margin)
+                claim_eval["margin_50dp"] = verdict.margin_50dp if verdict.verified else f"{eval_res.margin:.6f}"
+                claim_eval["reason"] = (
+                    f"COUNTEREXAMPLE FOUND: LHS - RHS = {verdict.margin_50dp} (50-dp verified)."
+                    if verdict.verified
+                    else f"Near-violation (margin {eval_res.margin:.6e} within numerical tolerance)."
+                )
+            else:
+                claim_eval["satisfied"] = True
+                claim_eval["margin"] = float(eval_res.margin)
+                claim_eval["reason"] = f"SATISFIED on {g6}: LHS - RHS = {eval_res.margin:+.6f} (slack {-eval_res.margin:+.6f})."
+
+    return {
+        "num_nodes": num_nodes,
+        "num_edges": G.number_of_edges(),
+        "graph6": g6,
+        "famous_name": named.name if named is not None else None,
+        "connected_ok": connected_ok,
+        "predicates": predicates,
+        "invariants": invariants,
+        "claim_eval": claim_eval,
+    }
 
 
 def _make_handler(engine: CROPEngineState) -> type[BaseHTTPRequestHandler]:
@@ -357,6 +523,10 @@ def _make_handler(engine: CROPEngineState) -> type[BaseHTTPRequestHandler]:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
 
+            if path == "/api/graph/presets":
+                self._send_json(HTTPStatus.OK, {"presets": get_graph_presets()})
+                return
+
             # Serve built static bundle from app/static/
             rel = path.lstrip("/") or "index.html"
             target = (engine.static_dir / rel).resolve()
@@ -377,6 +547,42 @@ def _make_handler(engine: CROPEngineState) -> type[BaseHTTPRequestHandler]:
                 try:
                     body = self._read_json()
                     res = engine.handle_ask(body)
+                    self._send_json(HTTPStatus.OK, res)
+                except (DSLParseError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+
+            if parsed.path == "/api/ask-stream":
+                try:
+                    body = self._read_json()
+                except (ValueError, json.JSONDecodeError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                    return
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("X-Accel-Buffering", "no")
+                self.end_headers()
+
+                def _emit(event_name: str, payload: dict[str, Any]) -> None:
+                    chunk = f"event: {event_name}\ndata: {json.dumps(payload)}\n\n".encode()
+                    try:
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                    except (BrokenPipeError, ConnectionResetError, OSError):
+                        pass
+
+                try:
+                    res = engine.handle_ask(body, on_progress=lambda ev: _emit("step", ev))
+                    _emit("result", res)
+                except (DSLParseError, ValueError, RuntimeError) as exc:
+                    _emit("error", {"error": str(exc)})
+                return
+
+            if parsed.path == "/api/graph/analyze":
+                try:
+                    body = self._read_json()
+                    res = analyze_custom_graph(body)
                     self._send_json(HTTPStatus.OK, res)
                 except (DSLParseError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})

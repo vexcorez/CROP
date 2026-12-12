@@ -13,8 +13,10 @@ import {
 } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react';
 import GlassSurface from './components/GlassSurface';
+import GraphLab from './components/GraphLab';
 import MagicBento from './components/MagicBento';
 import PromptBar from './components/PromptBar';
+import SearchVisualizer from './components/SearchVisualizer';
 import ThoughtLine from './components/ThoughtLine';
 
 const GRAPH_SOURCES = [
@@ -166,8 +168,23 @@ export default function App() {
     }
 
     abortRef.current = new AbortController();
+    const pushTrace = ev => {
+      setChats(prev =>
+        prev.map(c =>
+          c.id === targetId
+            ? {
+                ...c,
+                messages: c.messages.map(m =>
+                  m.id === pendingId ? { ...m, searchTrace: [...(m.searchTrace || []), ev] } : m
+                )
+              }
+            : c
+        )
+      );
+    };
+
     try {
-      const res = await fetch('/api/ask', {
+      const res = await fetch('/api/ask-stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -177,15 +194,53 @@ export default function App() {
         }),
         signal: abortRef.current.signal
       });
-      const data = await res.json();
-      const updatedMsg = res.ok
-        ? { id: pendingId, role: 'assistant', loading: false, ...data }
+      if (!res.ok || !res.body) {
+        const errBody = await res.json().catch(() => ({}));
+        throw new Error(errBody.error || 'Request failed');
+      }
+
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      let finalPayload = null;
+      let streamErr = null;
+      const collectedTrace = [];
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const blocks = buf.split('\n\n');
+        buf = blocks.pop() || '';
+        for (const blk of blocks) {
+          let evName = 'message';
+          let dataLine = '';
+          for (const ln of blk.split('\n')) {
+            if (ln.startsWith('event:')) evName = ln.slice(6).trim();
+            else if (ln.startsWith('data:')) dataLine += ln.slice(5).trim();
+          }
+          if (!dataLine) continue;
+          const parsed = JSON.parse(dataLine);
+          if (evName === 'step') {
+            collectedTrace.push(parsed);
+            pushTrace(parsed);
+          } else if (evName === 'result') {
+            finalPayload = parsed;
+          } else if (evName === 'error') {
+            streamErr = parsed.error || 'Could not parse or evaluate question.';
+          }
+        }
+      }
+
+      const updatedMsg = finalPayload
+        ? { id: pendingId, role: 'assistant', loading: false, searchTrace: collectedTrace, ...finalPayload }
         : {
             id: pendingId,
             role: 'assistant',
             loading: false,
+            searchTrace: collectedTrace,
             status: 'error',
-            explanation: data.error || 'Could not parse or evaluate question.',
+            explanation: streamErr || 'Could not parse or evaluate question.',
             thought_steps: ['Translator reported syntax ambiguity'],
             elapsed_sec: 0.1
           };
@@ -209,7 +264,7 @@ export default function App() {
                           role: 'assistant',
                           loading: false,
                           status: 'error',
-                          explanation: 'Connection interrupted or stopped.',
+                          explanation: err.message || 'Connection interrupted or stopped.',
                           thought_steps: ['Request aborted'],
                           elapsed_sec: 0.0
                         }
@@ -305,12 +360,10 @@ export default function App() {
 
   return (
     <div className="crop-shell">
-      <div className="ambient-glow" aria-hidden="true" />
-
       <aside className="crop-sidebar">
         <div className="sidebar-top">
           <div className="brand-row">
-            <img src="/crop-logo.png" alt="CROP AI logo" className="brand-logo" />
+            <img src="/crop-logo.svg" alt="CROP AI logo" className="brand-logo" />
             <span className="brand-name">CROP AI</span>
             <span className="brand-tag">20M</span>
           </div>
@@ -323,6 +376,7 @@ export default function App() {
           <nav className="nav-list">
             {[
               { id: 'chat', label: 'Chat', icon: SparklesIcon },
+              { id: 'lab', label: 'Graph Lab', icon: Globe02Icon },
               { id: 'discoveries', label: 'Discoveries', icon: ChartLineData01Icon },
               { id: 'benchmarks', label: 'Benchmarks', icon: GitBranchIcon },
               { id: 'setup', label: 'Model Setup', icon: Key01Icon }
@@ -379,12 +433,15 @@ export default function App() {
               <span>Controller: {status?.controller_loaded ? 'Neural' : 'Guard Router'}</span>
             </div>
             <div className="engine-pill">
-              <span className={`dot ${status?.chat_loaded ? 'dot--on' : 'dot--idle'}`} />
-              <span>Chat Brain: {status?.chat_loaded ? 'Neural' : 'Grounded Tutor'}</span>
+              <span className={`dot ${status?.lora_language_loaded || status?.chat_loaded ? 'dot--on' : 'dot--idle'}`} />
+              <span>
+                Language:{' '}
+                {status?.lora_language_loaded ? 'Qwen2.5 LoRA' : status?.chat_loaded ? 'Chat Neural' : 'Grounded'}
+              </span>
             </div>
             <div className="engine-pill">
               <span className={`dot ${status?.math_loaded ? 'dot--on' : 'dot--idle'}`} />
-              <span>Math Brain: {status?.math_loaded ? 'Loaded' : 'Kernel Mode'}</span>
+              <span>Math Brain: {status?.math_loaded ? 'Loaded (20M)' : 'Kernel Mode'}</span>
             </div>
             <div className="engine-pill">
               <span className={`dot ${status?.narrator_loaded ? 'dot--on' : 'dot--idle'}`} />
@@ -403,22 +460,13 @@ export default function App() {
             <div className="chat-scroll">
               {!activeChat ? (
                 <div className="hero-wrap">
-                  <div className="hero-orb-wrap">
-                    <GlassSurface
-                      width={108}
-                      height={108}
-                      borderRadius={54}
-                      refraction={false}
-                      backgroundOpacity={0.12}
-                      className="hero-glass-ring"
-                    >
-                      <img src="/crop-logo.png" alt="CROP AI" className="hero-logo" />
-                    </GlassSurface>
+                  <div className="hero-emblem">
+                    <img src="/crop-logo.svg" alt="CROP AI" className="hero-logo" />
                   </div>
-                  <div className="hero-eyebrow">Welcome to CROP AI • Multi-Brain Discovery Engine</div>
-                  <h1 className="hero-title">What Math Problem Shall We Explore?</h1>
+                  <div className="hero-eyebrow">CROP AI · Neuro-Symbolic Discovery Engine</div>
+                  <h1 className="hero-title">Prove, Disprove &amp; Inspect Mathematics</h1>
                   <p className="hero-sub">
-                    Chat naturally, ask for proofs or counterexamples in Graph Theory, Algebra, Calculus, Linear Algebra, and Number Theory, or explore concepts — every mathematical claim is checked by deterministic kernels to 50 decimal places.
+                    Chat naturally, watch CROP evolve counterexamples live, or construct graphs in the Graph Lab — every mathematical claim passes exact SymPy deduction and 50-digit verification.
                   </p>
                   <div className="hero-bento">
                     <MagicBento
@@ -426,13 +474,12 @@ export default function App() {
                       columns={4}
                       rowHeight={164}
                       gap={12}
-                      radius={18}
+                      radius={14}
                       theme="dark"
-                      glowColor="#a78bfa"
+                      glowColor="#d4d7dc"
                       enableBorderGlow={true}
                       enableSpotlight={true}
-                      enableStars={true}
-                      particleCount={18}
+                      enableStars={false}
                       clickEffect={true}
                       textAutoHide={false}
                     />
@@ -457,7 +504,7 @@ export default function App() {
                               elapsed={msg.loading ? undefined : msg.elapsed_sec}
                               fontSize={13}
                               color="#d4d4d8"
-                              glyphColor="#a78bfa"
+                              glyphColor="#e5e7eb"
                               collapsible={true}
                               collapseOnSettle={!msg.loading}
                             />
@@ -468,6 +515,14 @@ export default function App() {
                               </div>
                             )}
                           </div>
+
+                          {(msg.loading || (msg.searchTrace || []).some(ev => ev.stage === 'ce_rl')) && (
+                            <SearchVisualizer
+                              events={msg.searchTrace || []}
+                              active={Boolean(msg.loading)}
+                              compact={!msg.loading}
+                            />
+                          )}
 
                           {!msg.loading && (
                             <div className="ai-card__body">
@@ -542,14 +597,26 @@ export default function App() {
                 busy={busy}
                 onSend={askQuestion}
                 onStop={() => abortRef.current?.abort()}
-                background="#181622"
-                color="#f4f4f5"
-                menuBackground="#211e2d"
-                sparkColor="#b39dff"
+                background="#1c1e22"
+                color="#f3f4f6"
+                menuBackground="#23262b"
+                sparkColor="#e5e7eb"
                 width={760}
-                radius={18}
+                radius={14}
               />
             </div>
+          </div>
+        )}
+
+        {nav === 'lab' && (
+          <div className="panel-scroll panel-scroll--wide">
+            <div className="panel-head">
+              <div>
+                <h2>Interactive Graph Lab</h2>
+                <p>Construct custom graphs or load famous specimens, inspect all 25 invariants live, and audit conjectures to 50 digits.</p>
+              </div>
+            </div>
+            <GraphLab onAskInChat={q => askQuestion(q)} />
           </div>
         )}
 
@@ -580,11 +647,12 @@ export default function App() {
                 columns={4}
                 rowHeight={170}
                 gap={12}
-                radius={18}
+                radius={14}
                 theme="dark"
-                glowColor="#a78bfa"
+                glowColor="#d4d7dc"
                 enableBorderGlow={true}
                 enableSpotlight={true}
+                enableStars={false}
               />
             </div>
 

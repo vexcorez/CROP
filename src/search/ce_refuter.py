@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import networkx as nx
 import numpy as np
@@ -280,6 +281,7 @@ class CERefuter:
         node_schedule: Sequence[int] = (8, 10, 12, 16, 20),
         exclude_graph6: Sequence[str] = (),
         max_generations: int | None = None,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> RefuteResult:
         """Search for a verified counterexample across node_schedule."""
         has_t2 = uses_tier2(spec)
@@ -339,6 +341,19 @@ class CERefuter:
                 if not scored:
                     continue
                 scored.sort(key=lambda pair: pair[0], reverse=True)
+                if on_progress is not None:
+                    best_m, best_g = scored[0]
+                    on_progress(
+                        {
+                            "stage": "ce_rl",
+                            "order": int(n),
+                            "generation": int(gen_idx + 1),
+                            "max_generations": int(gens),
+                            "best_margin": float(best_m),
+                            "nodes": int(best_g.number_of_nodes()),
+                            "edges": [[int(u), int(v)] for u, v in best_g.edges()],
+                        }
+                    )
                 k_elite = max(1, round(len(scored) * self.elite_fraction))
                 elite_graphs = [g for _, g in scored[:k_elite]]
 

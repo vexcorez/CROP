@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from fractions import Fraction
 from typing import Any
 
@@ -653,13 +654,25 @@ class NarratorBrain:
         max_generations: int = 10,
         node_schedule: tuple[int, ...] = (4, 6, 8, 10, 12),
         seed: int = 42,
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Full middleman pipeline: English -> Math Brain -> Kernel Verification -> Plain English."""
         spec, translator_source = self.english_to_spec(text)
         spec_summary = self.explain_spec(spec)
         prefix_tokens = [spec.relation] + to_prefix_tokens(spec.lhs) + to_prefix_tokens(spec.rhs)
+        if on_progress is not None:
+            on_progress(
+                {
+                    "stage": "translated",
+                    "translator_source": translator_source,
+                    "graph_class": spec.graph_class,
+                    "prefix_tokens": prefix_tokens,
+                }
+            )
 
         # 1. Fast screen on canonical battery subset before MCTS
+        if on_progress is not None:
+            on_progress({"stage": "screening", "message": "Screening 64 canonical graphs..."})
         battery = build_screening_battery(seed=seed, target_size=64)
         screen_res = evaluate_batch(spec, battery, eps=1e-7)
         for g, r in zip(battery, screen_res, strict=True):
@@ -688,6 +701,8 @@ class NarratorBrain:
 
         # 2. Symbolic proof attempt via MCTS
         if spec.relation in {"LEQ", "LT"}:
+            if on_progress is not None:
+                on_progress({"stage": "proving", "message": f"Running MCTS proof search ({simulations} sims)..."})
             prover = MCTSProver(model=math_model, device=self.device, seed=seed)
             proof_res = prover.prove(spec, simulations=simulations)
             if proof_res.proved:
@@ -703,6 +718,8 @@ class NarratorBrain:
                 }
 
         # 3. Deep Cross-Entropy RL counterexample hunt
+        if on_progress is not None:
+            on_progress({"stage": "ce_rl_start", "message": "Running Cross-Entropy RL counterexample search..."})
         refuter = CERefuter(
             model=math_model,
             device=self.device,
@@ -710,7 +727,12 @@ class NarratorBrain:
             generations_per_order=max_generations,
             seed=seed,
         )
-        ref_res = refuter.refute(spec, node_schedule=node_schedule, max_generations=max_generations)
+        ref_res = refuter.refute(
+            spec,
+            node_schedule=node_schedule,
+            max_generations=max_generations,
+            on_progress=on_progress,
+        )
         if ref_res.refuted and ref_res.audit_verdict is not None:
             return {
                 "status": "disproved",
