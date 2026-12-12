@@ -2,7 +2,7 @@
 
 <img src="docs/assets/crop-logo.png" alt="CROP AI Emblem" width="112" />
 
-# CROP — Conjecture · Refute · Optimize · Prove
+# CROP: Conjecture · Refute · Optimize · Prove
 
 **A Zero-Hallucination Neuro-Symbolic Discovery Engine for Spectral Graph Theory & Multi-Domain Mathematics**
 
