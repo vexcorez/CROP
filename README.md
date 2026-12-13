@@ -12,19 +12,18 @@
 [![Math Brain](https://img.shields.io/badge/Math%20Brain-19.82M%20Params-1f2328?style=flat-square)](configs/model_20m.yaml)
 [![Discoveries](https://img.shields.io/badge/Verified%20Logs-291%20Entries-1f2328?style=flat-square)](data/discoveries/)
 
-[Why I Built This](#why-i-built-this) · [Architecture](#architecture) · [Live Captures](#live-captures) · [Discovery Logs](#verified-discovery-logs) · [Quickstart](#quickstart) · [Training Notes](#training--dev-notes)
+[Overview](#overview) · [Architecture](#architecture) · [Live Captures](#live-captures) · [Discovery Logs](#verified-discovery-logs) · [Quickstart](#quickstart) · [Training Notes](#training--dev-notes)
 
 </div>
 
 ---
 
-## Why I Built This
+## Overview
 
-I got tired of watching language models write super confident math proofs that fall apart the second you check line 3. For a while I tried prompting bigger models, and they still hallucinated counterexamples or skipped domain edge cases.
+**CROP** separates neural heuristic search from deterministic verification for spectral graph theory and symbolic mathematics. Instead of relying on a single language model to generate both intuition and final answers, CROP uses neural components strictly to **propose** proof tactics, graph candidates, and translations, while forcing every claim through an independent symbolic and 50-digit `mpmath` verification kernel.
 
-So instead of asking one big LLM to do everything, **CROP** splits *creative intuition* from *mathematical truth*. The neural models (a 19.82M-param Transformer + lightweight router/narrator helpers) only **propose** proof tactics, graph candidates, and translations. Everything is forced through a deterministic symbolic + 50-digit `mpmath` kernel before it ever hits your screen. If a step fails monotonicity, or a counterexample doesn't survive 50 decimal places of precision, it gets thrown out.
-
-> **Sanity-check rule:** Nothing neural is ever trusted as ground truth. Even the final audit runs in a separate subprocess ([`src/audit/_isolated_worker.py`](src/audit/_isolated_worker.py)) that explicitly blocks `import torch`.
+- **What it does:** Proves graph-theory inequalities step-by-step, refutes false conjectures with 50-digit audited counterexamples, generates and screens new conjectures, and solves/plots algebra, calculus, ODEs, linear algebra, and real-analysis problems.
+- **How it does it:** Routes incoming prompts through a deterministic front-door guard, screens conjectures against a 64-graph canonical battery, searches for formal proofs via PUCT MCTS (`ProofEnv`), evolves counterexamples via Cross-Entropy RL, and audits all logged results in an isolated subprocess ([`src/audit/_isolated_worker.py`](src/audit/_isolated_worker.py)) that explicitly blocks `import torch`.
 
 ---
 
@@ -194,8 +193,6 @@ CROP/
 ---
 
 ## Citation
-
-Built by **Ali Abu Harrah** (2026) — high school student & independent researcher from Saudi Arabia.
 
 ```bibtex
 @software{harrah2026crop,
