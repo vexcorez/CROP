@@ -2,7 +2,7 @@
 
 <img src="docs/assets/crop-logo.png" alt="CROP Logo" width="108" />
 
-# CROP — Conjecture · Refute · Optimize · Prove
+# Conjecture · Refute · Optimize · Prove
 
 **A zero-hallucination neuro-symbolic engine for spectral graph theory and general math**
 
