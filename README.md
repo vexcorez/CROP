@@ -1,113 +1,98 @@
 <div align="center">
 
-<img src="docs/assets/crop-logo.png" alt="CROP AI Emblem" width="112" />
+<img src="docs/assets/crop-logo.png" alt="CROP Logo" width="108" />
 
-# CROP: Conjecture · Refute · Optimize · Prove
+# CROP — Conjecture · Refute · Optimize · Prove
 
-**A Zero-Hallucination Neuro-Symbolic Discovery Engine for Spectral Graph Theory & Multi-Domain Mathematics**
+**A zero-hallucination neuro-symbolic engine for spectral graph theory and general math**
 
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-1f2328?style=flat-square&logo=python&logoColor=white)](pyproject.toml)
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.4%2B-1f2328?style=flat-square&logo=pytorch&logoColor=white)](src/model/transformer.py)
-[![Verification](https://img.shields.io/badge/Verification-SymPy%20%2B%2050--digit%20mpmath-1f2328?style=flat-square)](src/kernel/evaluator.py)
+[![Verification](https://img.shields.io/badge/Verifier-SymPy%20%2B%2050dp%20mpmath-1f2328?style=flat-square)](src/kernel/evaluator.py)
 [![Math Brain](https://img.shields.io/badge/Math%20Brain-19.82M%20Params-1f2328?style=flat-square)](configs/model_20m.yaml)
-[![Discoveries](https://img.shields.io/badge/Verified%20Records-291%20Logged-1f2328?style=flat-square)](data/discoveries/)
-[![Ruff](https://img.shields.io/badge/Lint-Ruff%20Clean-1f2328?style=flat-square)](pyproject.toml)
+[![Discoveries](https://img.shields.io/badge/Verified%20Logs-291%20Entries-1f2328?style=flat-square)](data/discoveries/)
 
-[Overview](#overview) • [Live Showcase](#live-interface-showcase) • [Architecture](#multi-brain-architecture) • [Discovery Ledger](#verified-discovery-ledger) • [Quickstart](#quickstart) • [Training](#unified-training--self-play) • [Repository Layout](#repository-layout) • [Citation](#citation)
+[Why I Built This](#why-i-built-this) · [Architecture](#architecture) · [Live Captures](#live-captures) · [Discovery Logs](#verified-discovery-logs) · [Quickstart](#quickstart) · [Training Notes](#training--dev-notes)
 
 </div>
 
 ---
 
-## Overview
+## Why I Built This
 
-Pure language models predict plausible mathematical text—which means they fabricate intermediate steps, miss subtle edge cases, and hallucinate counterexamples. **CROP** solves this by enforcing a strict firewall between **neural intuition** and **mathematical truth**.
+I got tired of watching language models write super confident math proofs that fall apart the second you check line 3. For a while I tried prompting bigger models, and they still hallucinated counterexamples or skipped domain edge cases.
 
-Neural models in CROP guide creative search: parsing plain-English questions, proposing proof tactics inside **PUCT Monte Carlo Tree Search**, and shaping graph distributions inside **Cross-Entropy Reinforcement Learning**. Every mathematical claim, algebraic manipulation, counterexample graph, and numeric bound must independently pass deterministic verification inside an isolated symbolic + **50-digit arbitrary-precision** kernel before it ever reaches the user.
+So instead of asking one big LLM to do everything, **CROP** splits *creative intuition* from *mathematical truth*. The neural models (a 19.82M-param Transformer + lightweight router/narrator helpers) only **propose** proof tactics, graph candidates, and translations. Everything is forced through a deterministic symbolic + 50-digit `mpmath` kernel before it ever hits your screen. If a step fails monotonicity, or a counterexample doesn't survive 50 decimal places of precision, it gets thrown out.
 
-### Core Capabilities
-
-- **Autonomous Graph Theory Discovery:** Generates valid graph-theoretic inequalities from an 89-token prefix grammar, proves true theorems symbolically inside a 22-tactic `ProofEnv` (+ self-growing verified `LemmaBank`), and disproves false conjectures with 50-digit `mpmath` counterexample witnesses.
-- **Multi-Domain Deterministic Solver & Plotter:** Handles algebra systems, single-variable equation solving, symbolic derivatives, definite/indefinite integrals, limits, Taylor series, ODEs (`dsolve` + back-substitution check), exact rational matrix operations (eigenvalues, determinant, rank, trace, inverse), number theory, and real-analysis inequalities.
-- **Interactive Inline AI Widgets:** Automatically renders live coordinate function plots with hover `(x, y)` crosshairs and shaded integral regions, eigenvalue spectrum bar charts, proof step timelines, and counterexample network visuals directly inside chat.
-- **Modular Multi-Brain Firewall:** Isolates conversational fluency, domain routing, English-to-DSL translation, and theorem search into dedicated lightweight components protected by faithfulness and contradiction guards.
-- **Zero-ML Isolated Verification Gate:** Replays and audits every logged discovery in a clean subprocess that explicitly blocks `torch` and neural weights from being imported.
+> **Sanity-check rule:** Nothing neural is ever trusted as ground truth. Even the final audit runs in a separate subprocess ([`src/audit/_isolated_worker.py`](src/audit/_isolated_worker.py)) that explicitly blocks `import torch`.
 
 ---
 
-## Live Interface Showcase
+## Architecture
+
+<div align="center">
+  <img src="docs/assets/crop-architecture-flowchart.jpg" alt="CROP Generator-Verifier Discovery Architecture" width="100%" />
+</div>
+
+The pipeline works like a strict **Generator–Verifier** loop with a front-door firewall:
+
+1. **Front Gate (`ControllerRouter` + Faithfulness Check):** Separates casual conversation (`Language Brain`) from actual math. Graph-theory claims get translated into an 89-token prefix AST ([`src/dsl/tokenizer.py`](src/dsl/tokenizer.py)) and checked so the neural translator can't silently drop a `1.5x` multiplier or swap $\alpha(G)$ for $\chi(G)$.
+2. **64-Graph Fast Screen:** Before spending search budget, every conjecture runs against a 64-graph canonical battery. Most obviously false bounds die in `< 0.1s` right here.
+3. **PUCT MCTS Prover (`ProofEnv`):** Uses 22 verified graph-theory tactics (Handshaking, Rayleigh quotient, Perron-Frobenius, Wilf, Mantel, McClelland, Cauchy-Schwarz Zagreb, etc.) plus a growing `LemmaBank` to close symbolic proofs step-by-step.
+4. **Cross-Entropy RL Counterexample Hunt:** When a claim survives MCTS without closing, CROP evolves simple connected graphs across node orders ($n = 4 \to 12+$) until it either finds a 50-digit verified violation or hits its budget and returns `Unbroken` with the sharpest near-equality witness.
+
+### Component Breakdown
+
+| Component | Path | Params | What It Actually Does |
+| :--- | :--- | ---: | :--- |
+| **Math Brain** (`CROPTransformer`) | [`src/model/`](src/model/transformer.py) | `19,823,255` | RoPE + SwiGLU Transformer guiding MCTS tactic priors, graph generation, and value estimates |
+| **Narrator** (`NarratorTransformer`) | [`src/narrator/`](src/narrator/model.py) | `7,502,336` | English $\leftrightarrow$ 89-token prefix DSL translator behind a deterministic faithfulness gate |
+| **Controller** (`ControllerNet`) | [`src/controller/`](src/controller/model.py) | `1,096,901` | Fast intent router (`CHAT`, `CONCEPT`, `GRAPH_MATH`, `GENERAL_MATH`, `HYBRID`) |
+| **Chat Fallback** (`ChatBrainTransformer`) | [`src/chat/`](src/chat/model.py) | `7,625,728` | Offline CPU fallback for greetings and grounded concept lookups |
+| **LoRA Adapter** (`Qwen2.5-0.5B`) | [`src/language/`](src/language/engine.py) | `8,798,208` *(trainable)* | Natural chat & concept explanations with an output sanitizer + identity guard |
+| **Math Kernel** | [`src/kernel/`](src/kernel/) | `Deterministic` | Vectorized Tier-1 spectral math, SAT/MILP Tier-2 invariants, `ProofEnv`, and 2D plotting |
+
+---
+
+## Live Captures
 
 <div align="center">
 <table>
   <tr>
     <td align="center" width="50%">
       <img src="docs/assets/demo-hyperenergetic.png" alt="Live Disproof of Gutman Hyperenergetic Conjecture" width="100%" /><br />
-      <sub><strong>Live CE-RL Counterexample &amp; Eigenvalue Spectrum</strong><br />Disproves $E(G) \le 2n - 2$ (true for all $n \le 7$) by evolving an 8-vertex, 20-edge hyperenergetic graph in 24.9s, verified to 50 digits.</sub>
+      <sub><strong>Gutman's $E(G) \le 2n - 2$ disproved live at $n = 8$</strong><br />Every graph up to $n = 7$ passes, so CE-RL had to evolve an 8-vertex, 20-edge hyperenergetic graph from scratch (24.9s on CPU, verified to 50 digits).</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/assets/demo-cubic-witness.jpg" alt="NP-Hard Cubic Domination Search and Witness" width="100%" /><br />
-      <sub><strong>NP-Hard Frontier Search &amp; Sharpest Witness</strong><br />Explores $\alpha(G) \le 2\gamma(G)$ across evolved cubic graphs up to $n = 12$, refuses to guess, and surfaces $K_{3,3}$ as the sharpest witness.</sub>
+      <sub><strong>NP-hard cubic $\alpha(G) \le 2\gamma(G)$ search</strong><br />Evolved cubic graphs up to $n = 12$ without finding a violation, refused to bluff a proof, and pinned $K_{3,3}$ as the sharpest witness ($\text{margin} = -1$).</sub>
     </td>
   </tr>
 </table>
 </div>
 
----
-
-## Multi-Brain Architecture
-
-CROP routes every incoming request deterministically first, dispatching conversational turns, concept lookups, multi-domain calculations, hybrid natural-language wrappers, and spectral graph discovery through verified boundaries:
-
-```mermaid
-flowchart TD
-    U["User Prompt (Plain English / Math / Plot / Slash)"] --> R["Controller Router (Neural + Deterministic Guard)"]
-    R -->|Casual Chat & Policy| L["Language Brain + Strict Identity & Output Guard"]
-    R -->|Concept Inquiry| K["Grounded Math Encyclopedia"]
-    R -->|Algebra / Calculus / Plot / ODE| G["Deterministic Math Kernel (SymPy + 50-dp mpmath)"]
-    R -->|Graph Theory Conjecture| N["Narrator Middleman + Faithfulness Gate (89-Token Prefix DSL)"]
-    R -->|Conversational + Math| H["Hybrid Firewall (Isolate Claim -> Verify Receipt -> Narrate)"]
-
-    N --> S["64-Graph Canonical Screen -> PUCT MCTS Prover -> CE-RL Counterexample Search"]
-    S --> A["Symbolic ProofEnv + 50-dp mpmath Audit Gate"]
-    G --> W["Interactive Inline Widgets (Plots, Spectra, Proof Steps, Network Figures)"]
-    A --> W
-    K --> W
-    H --> W
-```
-
-### Model & Verification Specifications
-
-| Component | Module | Parameters | Precision & Role |
-| :--- | :--- | ---: | :--- |
-| **CROP Math Brain** (`CROPTransformer`) | [`src/model/`](src/model/transformer.py) | `19,823,255` | RoPE + SwiGLU Transformer with 4 heads (Value, Generator, Refuter Policy, Proof Tactic) |
-| **Narrator Middleman** (`NarratorTransformer`) | [`src/narrator/`](src/narrator/model.py) | `7,502,336` | Seq2Seq English $\leftrightarrow$ DSL translator gated by deterministic faithfulness verification |
-| **Chat & Concept Brain** (`ChatBrainTransformer`) | [`src/chat/`](src/chat/model.py) | `7,625,728` | Lightweight grounded conversational fallback |
-| **Controller Router** (`ControllerNet`) | [`src/controller/`](src/controller/model.py) | `1,096,901` | Intent classifier dispatching across `CHAT`, `CONCEPT`, `GRAPH_MATH`, `GENERAL_MATH`, `HYBRID` |
-| **LoRA Language Adapter** (`Qwen2.5-0.5B`) | [`src/language/`](src/language/engine.py) | `8,798,208` *(trainable)* | Fluent explanations and tutoring protected by Contradiction & Identity Guards |
-| **Symbolic & Numeric Kernel** | [`src/kernel/`](src/kernel/) | `Deterministic` | Vectorized Tier-1 spectral invariants, SAT/MILP Tier-2 NP-hard invariants, 22-tactic `ProofEnv`, 50-digit `mpmath` |
+Aside from graph theory, the deterministic kernel ([`src/kernel/general_math.py`](src/kernel/general_math.py)) also handles derivatives, shaded definite integrals, limits, Taylor series, ODEs, exact rational matrix operations, and interactive 2D function plots right inside chat (`plot sin(x) * exp(-x/5) from 0 to 12`).
 
 ---
 
-## Verified Discovery Ledger
+## Verified Discovery Logs
 
-All discovery records stored under [`data/discoveries/`](data/discoveries/) are independently verified to 50 decimal digits and replayable via `crop audit`:
+Everything in [`data/discoveries/`](data/discoveries/) was produced during self-play runs and verified at 50-digit precision:
 
-| Category | Verified Count | Verification Criterion | Storage |
+| Log | Count | Notes | File |
 | :--- | ---: | :--- | :--- |
-| **Disproved Conjectures** | `110` | Counterexample graph audited at 50-dp `mpmath` precision | [`data/discoveries/disproved.jsonl`](data/discoveries/disproved.jsonl) |
-| **Proved Theorems** | `59` | Closed symbolically step-by-step in `ProofEnv` | [`data/discoveries/proved.jsonl`](data/discoveries/proved.jsonl) |
-| **Autonomously Created & Proved** | `19` | Novel conjectures sampled and proved without supervision | [`data/discoveries/created_and_proved.jsonl`](data/discoveries/created_and_proved.jsonl) |
-| **Extremal Boundary Witnesses** | `80` | Sharpest surviving graphs + spectral saliency drivers | [`data/discoveries/extremal.jsonl`](data/discoveries/extremal.jsonl) |
-| **Open Generated Conjectures** | `23` | Domain-safe candidates unbroken across screening batteries | [`data/discoveries/open_created.jsonl`](data/discoveries/open_created.jsonl) |
-| **Benchmark & Frontier Targets** | `50` | Curated true, refutable, and frontier targets (`T01`–`T20`, `R01`–`R18`, `F01`–`F12`) | [`data/open_conjectures/targets.json`](data/open_conjectures/targets.json) |
-
-Total logged mathematical discovery records: **`291`**.
+| **Disproved** | `110` | Canonical `graph6` + 50-digit violation margin | [`disproved.jsonl`](data/discoveries/disproved.jsonl) |
+| **Proved** | `59` | Full tactic trace replayable in `ProofEnv` | [`proved.jsonl`](data/discoveries/proved.jsonl) |
+| **Created & Proved** | `19` | Conjectures sampled and closed autonomously | [`created_and_proved.jsonl`](data/discoveries/created_and_proved.jsonl) |
+| **Extremal Witnesses** | `80` | Tightest surviving graphs + spectral drivers | [`extremal.jsonl`](data/discoveries/extremal.jsonl) |
+| **Open Candidates** | `23` | Domain-safe conjectures unbroken on screening batteries | [`open_created.jsonl`](data/discoveries/open_created.jsonl) |
+| **Target Suite** | `50` | Benchmark + frontier conjectures (`T01`–`T20`, `R01`–`R18`, `F01`–`F12`) | [`targets.json`](data/open_conjectures/targets.json) |
 
 ---
 
 ## Quickstart
 
-### 1. Environment Setup (Python 3.11+)
+Requires Python 3.11+ (runs on CPU out of the box; GPU optional).
 
 ```bash
 git clone https://github.com/vexcorez/CROP.git
@@ -120,47 +105,39 @@ python -m venv .venv
 # source .venv/bin/activate
 
 pip install -e ".[dev]"
+# Optional: install transformers + peft + accelerate if using local Qwen2.5 LoRA weights
+# pip install -e ".[language]"
 ```
 
-*(Optional)* Install open-weights LoRA conversational dependencies (`transformers`, `peft`, `accelerate`) if running local Qwen2.5 LoRA adapters:
-
-```bash
-pip install -e ".[language]"
-```
-
-### 2. Launch the Web Interface
+Launch the local web UI (loads compatible weights from `checkpoints/` automatically if present):
 
 ```bash
 crop ui
 ```
 
-Starts the local API server and opens the CROP Web UI in your browser (default `http://127.0.0.1:8765`). Any compatible checkpoints placed inside `checkpoints/` (`latest.pt`, `controller_weights.pt`, `chat_weights.pt`, `narrator_weights.pt`, `language_lora/`) load automatically on startup.
-
-### 3. CLI Usage & Example Queries
+Or run queries straight from the terminal:
 
 ```bash
-# Prove a spectral graph theory theorem step-by-step:
 crop ask "For any connected graph, is the average degree at most the largest eigenvalue?"
-
-# Disprove a conjecture live and emit the canonical graph6 witness + 50-digit margin:
 crop ask "For any connected graph, is the graph energy at most 2n - 2?"
-
-# Plot functions or solve calculus/algebra deterministically:
-crop ask "plot sin(x), cos(x) * exp(-x/5) from 0 to 12"
-crop ask "integral of sin(x) from 0 to pi"
-
-# Generate and screen novel graph conjectures:
+crop ask "plot sin(x), cos(x) from -pi to pi"
 crop conjecture --count 5
-
-# Replay and audit all logged discoveries inside a zero-ML isolated subprocess + export LaTeX:
 crop audit --export-latex
+```
+
+If you're editing the React frontend (`app/web/`):
+
+```bash
+cd app/web
+npm install
+npm run build   # outputs compiled assets to app/static/
 ```
 
 ---
 
-## Unified Training & Self-Play
+## Training & Dev Notes
 
-CROP supports end-to-end training of all modular brains from a single orchestrator (`src/train/unified_trainer.py`) with `bfloat16`/`float16` mixed precision, wall-clock checkpoint resumption, and Drive/Colab integration:
+You can train all brains end-to-end with wall-clock checkpointing via [`src/train/unified_trainer.py`](src/train/unified_trainer.py) (or use [`notebooks/03_unified_v2_gpu_train.ipynb`](notebooks/03_unified_v2_gpu_train.ipynb) on Colab):
 
 ```bash
 python -m src.train.unified_trainer \
@@ -168,87 +145,62 @@ python -m src.train.unified_trainer \
   --model-config configs/model_20m.yaml \
   --checkpoint-dir checkpoints/v2_unified \
   --discoveries-dir data/discoveries \
-  --controller-epochs 15 \
-  --chat-epochs 10 \
-  --selfplay-epochs 15 \
-  --train-lora-language \
-  --lora-epochs 3 \
-  --lora-samples 1600 \
+  --controller-epochs 15 --chat-epochs 10 --selfplay-epochs 15 \
+  --train-lora-language --lora-epochs 3 --lora-samples 1600 \
   --resume latest
 ```
 
-Ready-to-run cloud training wrappers are available in [`notebooks/01_pretrain_l4.ipynb`](notebooks/01_pretrain_l4.ipynb), [`notebooks/02_selfplay_a100.ipynb`](notebooks/02_selfplay_a100.ipynb), and [`notebooks/03_unified_v2_gpu_train.ipynb`](notebooks/03_unified_v2_gpu_train.ipynb).
+**A few lessons learned the hard way while building this:**
+- **Checkpoint clobbering (`latest.pt`):** Early on, `narrator_latest.pt` accidentally overwrote the 20M Math Brain's `latest.pt` on Drive because both shared `save_checkpoint(..., update_latest=True)`. Fixed in [`src/utils/telemetry.py`](src/utils/telemetry.py) by isolating non-math checkpoints and validating `(89, 384)` embedding shapes on load.
+- **Colab T4 `bfloat16` fallback:** Training scripts were originally written for L4/A100 `bf16`. Guarded AMP autocast with `torch.cuda.is_bf16_supported()` so T4 High-RAM runs cleanly without crashing.
+- **Tier-2 NP-hard guardrails:** Computing $\alpha(G)$, $\chi(G)$, or $\gamma(G)$ via `python-sat` / `scipy.optimize.milp` inside an RL population loop is a great way to freeze your machine. Tier-2 invariants in [`src/kernel/invariants_exact.py`](src/kernel/invariants_exact.py) enforce per-graph timeouts and only run on small graphs ($n \le 28$) or top-$K$ finalists.
+- **Decimal multipliers in English:** Tokenizing `1.5 * d_avg` originally split `1.5` into `['1', '5']`. Fixed with exact `fractions.Fraction` parsing before AST construction.
 
-### Frontend Development
-
-```bash
-cd app/web
-npm install
-npm run build   # Outputs production static bundle into app/static/
-```
-
----
-
-## Repository Layout
-
-```text
-CROP/
-├── app/                      # HTTP server, SSE streaming telemetry API, & React + Vite UI
-│   ├── web/                  # Source React components (InlineWidgets, RichMathText, PromptBar)
-│   └── static/               # Compiled production frontend assets served by `crop ui`
-├── configs/                  # Model hyperparameters, DSL vocab, self-play schedules, & identity config
-├── data/
-│   ├── discoveries/          # Verified JSONL logs (proved, disproved, extremal, open conjectures)
-│   └── open_conjectures/     # 50 curated benchmark & frontier targets
-├── docs/assets/              # Brand logo and live UI verification captures
-├── notebooks/                # Google Colab GPU pretraining & unified multi-epoch wrappers
-├── src/
-│   ├── audit/                # Zero-ML isolated verifier, named-graph matcher, & LaTeX dossier exporter
-│   ├── chat/                 # Grounded concept encyclopedia, ChatBrain, & strict identity guard
-│   ├── controller/           # Domain classification & hybrid firewall router
-│   ├── data/                 # Parallel synthetic conjecture & proof factory
-│   ├── dsl/                  # 89-token canonical prefix AST language, SymPy & LaTeX emitters
-│   ├── kernel/               # Fast/Exact graph invariants, LemmaBank, ProofEnv, & general math kernel
-│   ├── language/             # Open-weights LoRA trainer & Contradiction Guard inference engine
-│   ├── model/                # 19.82M RoPE/SwiGLU multi-task Transformer
-│   ├── narrator/             # English <-> DSL Seq2Seq Narrator & faithfulness gate
-│   ├── search/               # PUCT MCTS prover, Cross-Entropy RL refuter, & extremal optimizer
-│   └── train/                # Pretraining & unified multi-brain self-play orchestrator
-└── tests/                    # Automated Pytest verification & integration test suite
-```
-
----
-
-## Soundness & Testing Gate
-
-Every pull request and release must maintain strict lint cleanliness and 100% deterministic verification pass rates:
+### Tests & Linting
 
 ```bash
 ruff check src tests app
 pytest -v
 ```
 
-- **Zero-ML Audit Guarantee:** [`src/audit/_isolated_worker.py`](src/audit/_isolated_worker.py) blocks `torch` imports at runtime and re-verifies every theorem and counterexample exclusively with exact SymPy deduction and 50-digit `mpmath` evaluation.
-
 ---
 
-## Roadmap
+## Repo Layout
 
-- Expand symbolic `ProofEnv` lemma extraction for planar, claw-free, and regular graph families.
-- Extend `LemmaBank` automatic conjecture-to-lemma promotion across multi-epoch self-play runs.
-- Add multivariable surface / contour projections to the inline plotting widget suite.
-- Support automated LaTeX research dossier exports directly from Chat sessions.
+```text
+CROP/
+├── app/                 # Local HTTP/SSE server + React/Vite UI (compiled into app/static/)
+├── configs/             # Model specs, DSL vocab, self-play configs, identity.yaml
+├── data/
+│   ├── discoveries/     # 291 verified proof/counterexample/extremal JSONL records
+│   └── open_conjectures/# 50 curated benchmark & frontier targets
+├── docs/assets/         # Logo, architecture diagram, and live UI captures
+├── notebooks/           # Colab L4 / A100 / unified v2 training wrappers
+├── src/
+│   ├── audit/           # Zero-ML subprocess verifier, named-graph matcher, LaTeX export
+│   ├── chat/            # Concept encyclopedia, ChatBrain, identity & leak guards
+│   ├── controller/      # Intent router & hybrid firewall
+│   ├── data/            # Synthetic conjecture & proof generator
+│   ├── dsl/             # 89-token prefix grammar, canonicalizer, SymPy/LaTeX emitters
+│   ├── kernel/          # Fast/exact invariants, LemmaBank, ProofEnv, general math + plotting
+│   ├── language/        # Qwen2.5 LoRA trainer + contradiction-guarded inference
+│   ├── model/           # 19.82M RoPE/SwiGLU Transformer (4 specialized heads)
+│   ├── narrator/        # English <-> DSL Seq2Seq middleman + faithfulness gate
+│   ├── search/          # MCTS prover, CE-RL refuter, extremal optimizer, self-play loop
+│   └── train/           # Pretraining & unified multi-brain trainer
+└── tests/               # Pytest unit & integration suite
+```
 
 ---
 
 ## Citation
 
-If you build upon CROP or reference its verified discovery benchmarks, please cite:
+Built by **Ali Abu Harrah** (2026) — high school student & independent researcher from Saudi Arabia.
 
 ```bibtex
 @software{harrah2026crop,
   author       = {Abu Harrah, Ali},
-  title        = {CROP: A Zero-Hallucination Neuro-Symbolic Discovery Engine for Spectral Graph Theory and Mathematics},
+  title        = {CROP: A Zero-Hallucination Neuro-Symbolic Engine for Spectral Graph Theory and Mathematics},
   year         = {2026},
   url          = {https://github.com/vexcorez/CROP}
 }
