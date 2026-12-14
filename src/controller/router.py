@@ -80,6 +80,18 @@ _CHAT_TRIGGER_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
+_MATH_SIGNAL_RE = re.compile(
+    r"(?:<=|>=|<|>|=|[+*/^]"
+    r"|\b(?:integral|integrate|derivative|differentiate|limit|solve|factor|expand|simplify"
+    r"|polynomial|equation|function|formula|proof|algebra|geometry|calculus|invariant"
+    r"|matrix|determinant|eigenvalue|eigenvector|graph|tree|bipartite|cubic|planar|triangle-free"
+    r"|regular|claw-free|spectral|radius|diameter|degree|vertex|vertices|edge|edges|energy"
+    r"|clique|chromatic|independence|domination|matching|wiener|zagreb|randic|laplacian|forcing"
+    r"|prove|disprove|conjecture|theorem|lemma|inequality|at\s+most|at\s+least|less\s+than"
+    r"|greater\s+than|exceed|plot|sqrt|sin|cos|tan|log|ln)\b)",
+    flags=re.IGNORECASE,
+)
+
 
 def extract_math_claim(query: str) -> tuple[str, str]:
     """Strip conversational filler around an embedded math prompt and return (clean_claim, tone_hint)."""
@@ -176,10 +188,19 @@ class ControllerRouter:
         if concept is not None:
             return "CONCEPT", "neural" if self.controller_model else "deterministic_guard", raw, tone
 
+        has_math_signal = bool(_MATH_SIGNAL_RE.search(low))
+        if not has_math_signal:
+            return "CHAT", "deterministic_guard", raw, tone
+
+        is_def_query = any(
+            k in low for k in ("what is", "what are", "explain", "define", "intuition", "tell me about")
+        )
         if self.controller_model is not None:
             pred, conf = self.controller_model.predict(raw, self.controller_tokenizer)
-            if conf >= 0.65 and pred in {"CHAT", "CONCEPT"}:
-                return pred, "neural", raw, tone
+            if conf >= 0.65 and pred == "CHAT":
+                return "CHAT", "neural", raw, tone
+            if conf >= 0.65 and pred == "CONCEPT" and is_def_query:
+                return "CONCEPT", "neural", raw, tone
 
         norm_fn = getattr(self.chat_brain, "normalize_math_question", None)
         if callable(norm_fn) and re.search(
@@ -192,6 +213,9 @@ class ControllerRouter:
                     return "GENERAL_MATH", "llm_normalized_guard", rewritten, tone
                 if self._looks_like_graph_claim(rewritten):
                     return "GRAPH_MATH", "llm_normalized_guard", rewritten, tone
+
+        if is_def_query:
+            return "CONCEPT", "deterministic_guard", raw, tone
 
         # Fall back to Narrator/Graph parser (returns clean DSLParseError if invalid math)
         return "GRAPH_MATH", "deterministic_guard", raw, tone

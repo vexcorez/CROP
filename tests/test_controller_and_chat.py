@@ -112,3 +112,22 @@ def test_router_chat_concept_math_hybrid_and_firewall() -> None:
 
     assert sanitize_chat_output("My developers at Alibaba Cloud built me.") is None
     assert sanitize_chat_output("Doing great! What math should we test?") is not None
+
+
+def test_conversational_phrases_never_route_to_out_of_scope() -> None:
+    """Verify everyday conversational messages never get misrouted to CONCEPT / Out of scope."""
+
+    class _StubConceptController:
+        def predict(self, _text: str, _tok: object) -> tuple[str, float]:
+            return "CONCEPT", 0.99
+
+    for ctrl in (None, _StubConceptController()):
+        router = ControllerRouter(controller_model=ctrl, chat_brain=ChatBrain())  # type: ignore[arg-type]
+        for msg in ("i have a question", "i have somthing to ask", "can we talk for a minute"):
+            res = router.handle(msg)
+            assert res["route"] == "CHAT"
+            assert res["status"] == "chat"
+
+    tutte = ControllerRouter(chat_brain=ChatBrain()).handle("What is the Tutte polynomial?")
+    assert tutte["route"] == "CONCEPT"
+    assert tutte["status"] == "out_of_scope"
