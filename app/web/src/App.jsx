@@ -155,6 +155,45 @@ export default function App() {
   const [activeSessionData, setActiveSessionData] = useState(null);
   const [sessionFilter, setSessionFilter] = useState('all');
   const [sessionSort, setSessionSort] = useState('newest');
+  const [sessionClassFilter, setSessionClassFilter] = useState('all');
+  const [sessionSearch, setSessionSearch] = useState('');
+  const [copiedMdId, setCopiedMdId] = useState(null);
+  const [customMinutes, setCustomMinutes] = useState(30);
+  const [customMode, setCustomMode] = useState('mixed');
+  const [pinnedHashes, setPinnedHashes] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('crop_pinned_discoveries_v1') || '[]');
+      return Array.isArray(saved) ? saved : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('crop_pinned_discoveries_v1', JSON.stringify(pinnedHashes.slice(0, 200)));
+    } catch {
+      // ignore storage quota
+    }
+  }, [pinnedHashes]);
+
+  const togglePinDiscovery = key => {
+    if (!key) return;
+    setPinnedHashes(prev => (prev.includes(key) ? prev.filter(x => x !== key) : [key, ...prev]));
+  };
+
+  const copyMarkdownForAI = async sid => {
+    try {
+      const res = await fetch(`/api/discovery/export_md?id=${encodeURIComponent(sid)}`);
+      if (!res.ok) return;
+      const md = await res.text();
+      await navigator.clipboard.writeText(md);
+      setCopiedMdId(sid);
+      setTimeout(() => setCopiedMdId(prev => (prev === sid ? null : prev)), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   const copyLatexFor = async msg => {
     const tex = buildLatexDocument(msg);
@@ -273,6 +312,26 @@ export default function App() {
         const snap = await res.json();
         setDiscoverySessions(prev => prev.map(s => (s.id === sid ? snap : s)));
         if (activeSessionId === sid) setActiveSessionData(snap);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const deleteDiscoverySession = async sid => {
+    try {
+      const res = await fetch('/api/discovery/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sid })
+      });
+      if (res.ok) {
+        setDiscoverySessions(prev => prev.filter(s => s.id !== sid));
+        if (activeSessionId === sid) {
+          setActiveSessionId(null);
+          setActiveSessionData(null);
+          if (nav === 'discovery-session') setNav('explore');
+        }
       }
     } catch {
       // ignore
@@ -914,17 +973,45 @@ export default function App() {
         {nav === 'discovery-session' && activeSessionData && (() => {
           const s = activeSessionData;
           const rawList = s.discoveries || [];
+          const qLower = sessionSearch.trim().toLowerCase();
+          const pinnedCount = rawList.filter(it => pinnedHashes.includes(it.ast_hash || it.id)).length;
           const filtered = rawList.filter(item => {
-            if (sessionFilter === 'proved') return item.status === 'proved';
-            if (sessionFilter === 'disproved') return item.status === 'disproved_screen' || item.status === 'disproved_cerl';
-            if (sessionFilter === 'open') return item.status === 'unbroken_extremal';
-            if (sessionFilter === 'promoted') return Boolean(item.proof?.promoted_to_lemma_bank);
+            const pinKey = item.ast_hash || item.id;
+            if (sessionFilter === 'proved' && item.status !== 'proved') return false;
+            if (sessionFilter === 'disproved' && item.status !== 'disproved_screen' && item.status !== 'disproved_cerl') return false;
+            if (sessionFilter === 'open' && item.status !== 'unbroken_extremal') return false;
+            if (sessionFilter === 'promoted' && !item.proof?.promoted_to_lemma_bank) return false;
+            if (sessionFilter === 'pinned' && !pinnedHashes.includes(pinKey)) return false;
+            if (sessionClassFilter !== 'all' && item.graph_class !== sessionClassFilter) return false;
+            if (qLower) {
+              const hay = `${item.latex || ''} ${item.graph_class_human || ''} ${item.counterexample?.graph6 || ''} ${item.counterexample?.named_graph || ''} ${(item.pipeline_trace || []).join(' ')}`.toLowerCase();
+              if (!hay.includes(qLower)) return false;
+            }
             return true;
           });
           const displayed =
             sessionSort === 'score'
               ? [...filtered].sort((a, b) => (b.interestingness_score || 0) - (a.interestingness_score || 0))
               : filtered;
+
+          const provedN = s.stats?.proved || 0;
+          const hiddenCeN = s.stats?.disproved_cerl || 0;
+          const screenCeN = Math.max(0, (s.stats?.disproved || 0) - hiddenCeN);
+          const openN = s.stats?.open_created || 0;
+          const distTotal = Math.max(1, provedN + hiddenCeN + screenCeN + openN);
+          const scoreHist = s.score_history || [];
+          const sparkPts =
+            scoreHist.length > 1
+              ? scoreHist
+                  .map((v, i) => {
+                    const x = (i / (scoreHist.length - 1)) * 220;
+                    const y = 44 - (Math.max(0, Math.min(100, v)) / 100) * 38;
+                    return `${x.toFixed(1)},${y.toFixed(1)}`;
+                  })
+                  .join(' ')
+              : '';
+          const classEntries = Object.entries(s.class_counts || {}).sort((a, b) => b[1] - a[1]);
+          const maxClassCnt = Math.max(1, ...classEntries.map(([, c]) => c));
 
           return (
             <div className="panel-scroll">
@@ -941,6 +1028,7 @@ export default function App() {
                   <p>
                     Elapsed: <strong>{fmtClock(s.elapsed_sec)}</strong>
                     {s.status === 'running' && <> · Remaining: <strong>{fmtClock(s.remaining_sec)}</strong></>}
+                    {' '}· Pace: <strong>{s.candidates_per_min || 0}/min</strong>
                     {' '}· LemmaBank: <strong>{s.stats?.lemma_bank_size || 0}</strong>
                   </p>
                 </div>
@@ -948,15 +1036,29 @@ export default function App() {
                 <div className="session-top-actions">
                   {s.status === 'running' && (
                     <button type="button" className="ghost-action-btn" onClick={() => stopDiscoverySession(s.id)}>
-                      Stop Session
+                      Stop
                     </button>
                   )}
+                  <button
+                    type="button"
+                    className="ghost-action-btn"
+                    onClick={() => copyMarkdownForAI(s.id)}
+                  >
+                    {copiedMdId === s.id ? 'Copied for AI!' : 'Copy for AI (.md)'}
+                  </button>
+                  <a
+                    href={`/api/discovery/export_md?id=${encodeURIComponent(s.id)}`}
+                    className="ghost-action-btn"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    Export .md
+                  </a>
                   <a
                     href={`/api/discovery/report?id=${encodeURIComponent(s.id)}`}
                     className="run-btn"
                     style={{ textDecoration: 'none' }}
                   >
-                    Download Report (.json)
+                    Report .json
                   </a>
                 </div>
               </div>
@@ -972,18 +1074,76 @@ export default function App() {
                 </div>
                 <div className="kpi-card">
                   <div className="kpi-label">Proved</div>
-                  <div className="kpi-value">{s.stats?.proved || 0}</div>
+                  <div className="kpi-value">{provedN}</div>
                 </div>
                 <div className="kpi-card">
                   <div className="kpi-label">Disproved (Hidden CE)</div>
                   <div className="kpi-value">
-                    {s.stats?.disproved || 0} <span className="muted-sm">({s.stats?.disproved_cerl || 0})</span>
+                    {s.stats?.disproved || 0} <span className="muted-sm">({hiddenCeN})</span>
                   </div>
                 </div>
                 <div className="kpi-card">
                   <div className="kpi-label">Open / Lemmas</div>
                   <div className="kpi-value">
-                    {s.stats?.open_created || 0} <span className="muted-sm">/ +{s.stats?.lemmas_promoted || 0}</span>
+                    {openN} <span className="muted-sm">/ +{s.stats?.lemmas_promoted || 0}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="analytics-strip">
+                <div className="analytics-card">
+                  <div className="analytics-card__head">
+                    <span>Outcome Mix</span>
+                    <span className="muted-sm">{rawList.length} logged</span>
+                  </div>
+                  <div className="dist-bar">
+                    <div className="dist-seg dist-seg--proved" style={{ width: `${(provedN / distTotal) * 100}%` }} title={`Proved: ${provedN}`} />
+                    <div className="dist-seg dist-seg--cerl" style={{ width: `${(hiddenCeN / distTotal) * 100}%` }} title={`Hidden CE-RL: ${hiddenCeN}`} />
+                    <div className="dist-seg dist-seg--open" style={{ width: `${(openN / distTotal) * 100}%` }} title={`Open Extremal: ${openN}`} />
+                    <div className="dist-seg dist-seg--screen" style={{ width: `${(screenCeN / distTotal) * 100}%` }} title={`Disproved (Screen): ${screenCeN}`} />
+                  </div>
+                  <div className="dist-legend">
+                    <span><i className="leg-dot leg-dot--proved" />Proved {provedN}</span>
+                    <span><i className="leg-dot leg-dot--cerl" />Hidden CE {hiddenCeN}</span>
+                    <span><i className="leg-dot leg-dot--open" />Open {openN}</span>
+                    <span><i className="leg-dot leg-dot--screen" />Screen {screenCeN}</span>
+                  </div>
+                </div>
+
+                <div className="analytics-card">
+                  <div className="analytics-card__head">
+                    <span>Interestingness Trajectory</span>
+                    <span className="muted-sm">Top {s.top_score || 0} · Avg {s.avg_score || 0}</span>
+                  </div>
+                  {sparkPts ? (
+                    <svg viewBox="0 0 220 48" className="score-sparkline" preserveAspectRatio="none">
+                      <line x1="0" y1="24" x2="220" y2="24" stroke="rgba(255,255,255,0.08)" strokeDasharray="3 3" />
+                      <polyline fill="none" stroke="#e5e7eb" strokeWidth="1.8" points={sparkPts} />
+                    </svg>
+                  ) : (
+                    <div className="muted-sm" style={{ paddingTop: 12 }}>Collecting score samples…</div>
+                  )}
+                </div>
+
+                <div className="analytics-card">
+                  <div className="analytics-card__head">
+                    <span>Graph Class Coverage</span>
+                    <span className="muted-sm">{classEntries.length} classes</span>
+                  </div>
+                  <div className="class-bars">
+                    {classEntries.length === 0 ? (
+                      <div className="muted-sm">Waiting for candidates…</div>
+                    ) : (
+                      classEntries.slice(0, 4).map(([clsName, cnt]) => (
+                        <div key={clsName} className="class-bar-row">
+                          <span className="class-bar-name">{clsName.replace(' graphs', '')}</span>
+                          <div className="class-bar-track">
+                            <div className="class-bar-fill" style={{ width: `${(cnt / maxClassCnt) * 100}%` }} />
+                          </div>
+                          <span className="class-bar-cnt">{cnt}</span>
+                        </div>
+                      ))
+                    )}
                   </div>
                 </div>
               </div>
@@ -991,12 +1151,25 @@ export default function App() {
               <div className="live-thought-box">
                 <div className="live-thought-head">
                   <span className={`dot ${s.status === 'running' ? 'dot--pulse' : 'dot--idle'}`} />
-                  <span>{s.status === 'running' ? 'Thinking Process' : 'Session Summary'}</span>
+                  <span>{s.status === 'running' ? 'Live Thinking Process' : 'Session Summary'}</span>
                 </div>
                 <div className="live-thought-text">{s.current_thought}</div>
                 {s.current_latex && s.status === 'running' && (
                   <div className="formula-card" style={{ marginTop: 8 }}>
                     <KatexBlock tex={s.current_latex} />
+                  </div>
+                )}
+                {(s.thought_log || []).length > 0 && (
+                  <div className="thought-log-list">
+                    {(s.thought_log || []).slice(0, 8).map((ev, eIdx) => (
+                      <div key={eIdx} className="thought-log-row">
+                        <span className="thought-log-ts">{fmtClock(ev.ts)}</span>
+                        <span className={`thought-tag thought-tag--${ev.tag || 'think'}`}>
+                          {String(ev.tag || 'step').replace('_', ' ').toUpperCase()}
+                        </span>
+                        <span className="thought-log-msg">{ev.text}</span>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
@@ -1008,7 +1181,8 @@ export default function App() {
                     { id: 'proved', label: 'Proved' },
                     { id: 'disproved', label: 'Disproved' },
                     { id: 'open', label: 'Open / Extremal' },
-                    { id: 'promoted', label: 'Promoted Lemmas' }
+                    { id: 'promoted', label: 'Promoted Lemmas' },
+                    { id: 'pinned', label: `Pinned (${pinnedCount})` }
                   ].map(f => (
                     <button
                       key={f.id}
@@ -1020,21 +1194,43 @@ export default function App() {
                     </button>
                   ))}
                 </div>
-                <div className="filter-pills">
-                  <button
-                    type="button"
-                    className={`filter-pill ${sessionSort === 'newest' ? 'is-active' : ''}`}
-                    onClick={() => setSessionSort('newest')}
+                <div className="session-filter-right">
+                  <input
+                    type="text"
+                    className="session-search-input"
+                    value={sessionSearch}
+                    onChange={e => setSessionSearch(e.target.value)}
+                    placeholder="Filter formula, graph6, trace…"
+                  />
+                  <select
+                    className="session-select"
+                    value={sessionClassFilter}
+                    onChange={e => setSessionClassFilter(e.target.value)}
                   >
-                    Newest
-                  </button>
-                  <button
-                    type="button"
-                    className={`filter-pill ${sessionSort === 'score' ? 'is-active' : ''}`}
-                    onClick={() => setSessionSort('score')}
-                  >
-                    Top Score
-                  </button>
+                    <option value="all">All Classes</option>
+                    <option value="CLASS_CONN">Connected</option>
+                    <option value="CLASS_TREE">Trees</option>
+                    <option value="CLASS_BIP">Bipartite</option>
+                    <option value="CLASS_CUBIC">Cubic</option>
+                    <option value="CLASS_PLANAR">Planar</option>
+                    <option value="CLASS_TRIFREE">Triangle-Free</option>
+                  </select>
+                  <div className="filter-pills">
+                    <button
+                      type="button"
+                      className={`filter-pill ${sessionSort === 'newest' ? 'is-active' : ''}`}
+                      onClick={() => setSessionSort('newest')}
+                    >
+                      Newest
+                    </button>
+                    <button
+                      type="button"
+                      className={`filter-pill ${sessionSort === 'score' ? 'is-active' : ''}`}
+                      onClick={() => setSessionSort('score')}
+                    >
+                      Top Score
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -1050,14 +1246,27 @@ export default function App() {
                           ? 'unbroken'
                           : 'disproved';
                     const g6 = item.counterexample?.graph6 || item.extremal?.sharpest_witness_graph6;
+                    const pinKey = item.ast_hash || item.id;
+                    const isPinned = pinnedHashes.includes(pinKey);
+                    const cleanLatex = String(item.latex || '').replace(/^\\text\{[^}]+\}:\\;\s*/, '');
                     return (
-                      <div key={`${item.id || idx}-${idx}`} className="disc-card">
+                      <div key={`${item.id || idx}-${idx}`} className={`disc-card ${isPinned ? 'disc-card--pinned' : ''}`}>
                         <div className="disc-card__head">
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                             <StatusBadge status={badgeKey} />
                             <span className="score-badge">Score {item.interestingness_score}</span>
                           </div>
-                          <span className="muted-sm">{item.graph_class_human || item.graph_class}</span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <span className="muted-sm">{item.graph_class_human || item.graph_class}</span>
+                            <button
+                              type="button"
+                              className={`pin-btn ${isPinned ? 'is-pinned' : ''}`}
+                              title={isPinned ? 'Unpin discovery' : 'Pin noteworthy discovery'}
+                              onClick={() => togglePinDiscovery(pinKey)}
+                            >
+                              {isPinned ? '★' : '☆'}
+                            </button>
+                          </div>
                         </div>
 
                         {item.latex && <KatexBlock tex={item.latex} />}
@@ -1110,7 +1319,7 @@ export default function App() {
                             className="ghost-action-btn"
                             onClick={() =>
                               askQuestion(
-                                `For ${item.graph_class_human || 'connected graphs'}, prove or disprove ${item.latex}`
+                                `For ${item.graph_class_human || 'connected graphs'}, prove or disprove ${cleanLatex}`
                               )
                             }
                           >
@@ -1161,12 +1370,33 @@ export default function App() {
                 </div>
               </div>
               <div className="session-top-actions">
+                <input
+                  type="number"
+                  min={1}
+                  max={720}
+                  className="session-min-input"
+                  value={customMinutes}
+                  onChange={e => setCustomMinutes(Math.max(1, Math.min(720, Number(e.target.value) || 1)))}
+                  title="Duration in minutes"
+                />
+                <span className="muted-sm">min</span>
+                <select
+                  className="session-select"
+                  value={customMode}
+                  onChange={e => setCustomMode(e.target.value)}
+                >
+                  <option value="mixed">Mixed</option>
+                  <option value="clean">Clean</option>
+                  <option value="frontier">Frontier</option>
+                </select>
                 <button
                   type="button"
                   className="ghost-action-btn"
-                  onClick={() => startDiscoverySession({ minutes: 15, mode: 'mixed' }).then(s => openDiscoverySession(s.id))}
+                  onClick={() =>
+                    startDiscoverySession({ minutes: customMinutes, mode: customMode }).then(s => openDiscoverySession(s.id))
+                  }
                 >
-                  Start 15m
+                  Start Custom
                 </button>
                 <button
                   type="button"
@@ -1186,7 +1416,7 @@ export default function App() {
                       <div className="disc-session-card__title">
                         <span className={`dot ${s.status === 'running' ? 'dot--pulse' : 'dot--idle'}`} />
                         <span>{s.title}</span>
-                        <span className="muted-sm">({s.status} · {s.mode})</span>
+                        <span className="muted-sm">({s.status} · {s.mode} · {s.candidates_per_min || 0}/min)</span>
                       </div>
                       <div className="disc-session-card__stats">
                         <span>Elapsed: {fmtClock(s.elapsed_sec)}</span>
@@ -1194,15 +1424,20 @@ export default function App() {
                         <span>· Proved: {s.stats?.proved || 0}</span>
                         <span>· Disproved: {s.stats?.disproved || 0}</span>
                         <span>· Open: {s.stats?.open_created || 0}</span>
+                        <span>· Top Score: {s.top_score || 0}</span>
                       </div>
                     </div>
                     <div className="disc-session-card__actions">
                       <button type="button" className="run-btn" onClick={() => openDiscoverySession(s.id)}>
                         Open
                       </button>
-                      {s.status === 'running' && (
+                      {s.status === 'running' ? (
                         <button type="button" className="ghost-action-btn" onClick={() => stopDiscoverySession(s.id)}>
                           Stop
+                        </button>
+                      ) : (
+                        <button type="button" className="ghost-action-btn" onClick={() => deleteDiscoverySession(s.id)}>
+                          Remove
                         </button>
                       )}
                     </div>

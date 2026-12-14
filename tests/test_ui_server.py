@@ -253,13 +253,24 @@ def test_discovery_sessions_api(ui_server: tuple[str, object]) -> None:
         detail = json.loads(resp.read().decode("utf-8"))
     assert detail["id"] == sid
     assert isinstance(detail["discoveries"], list)
+    assert isinstance(detail["thought_log"], list)
+    assert "candidates_per_min" in detail
+    assert "score_history" in detail
 
     with urllib.request.urlopen(f"{base_url}/api/discovery/report?id={sid}", timeout=10) as resp:
         report = json.loads(resp.read().decode("utf-8"))
     assert "top_noteworthy_discoveries" in report
 
+    with urllib.request.urlopen(f"{base_url}/api/discovery/export_md?id={sid}", timeout=10) as resp:
+        md_text = resp.read().decode("utf-8")
+    assert "# CROP Discovery" in md_text
+    assert "## Run Summary" in md_text
+
     stopped = _post_json(f"{base_url}/api/discovery/stop", {"session_id": sid})
     assert stopped["id"] == sid
     assert stopped["status"] in ("stopped", "stopping", "completed")
+
+    deleted = _post_json(f"{base_url}/api/discovery/delete", {"session_id": sid})
+    assert deleted["deleted"] == sid
 
 

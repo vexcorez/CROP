@@ -40,7 +40,7 @@ from src.model.transformer import CROPModelConfig, CROPTransformer
 from src.narrator.model import NarratorConfig, NarratorTransformer
 from src.narrator.translator import NarratorBrain, deterministic_english_to_spec
 from src.narrator.vocab import NarratorTokenizer
-from src.search.discover import run_discovery_loop
+from src.search.discover import render_discovery_markdown, run_discovery_loop
 from src.utils.telemetry import strip_compiled_prefix
 
 _EFFORT_BUDGET: dict[str, tuple[int, int]] = {
@@ -322,6 +322,15 @@ class DiscoverySessionManager:
         elapsed = max(0.0, now - s["started_at"])
         allotted_sec = max(1.0, s["minutes_allotted"] * 60.0)
         remaining = max(0.0, allotted_sec - elapsed) if s["status"] == "running" else 0.0
+        tested = int(s["stats"].get("candidates_tested", 0))
+        rate_per_min = round(tested / max(elapsed / 60.0, 1e-3), 1) if tested > 0 else 0.0
+        scores = [float(r.get("interestingness_score", 0.0)) for r in s["discoveries"]]
+        avg_score = round(sum(scores) / len(scores), 1) if scores else 0.0
+        top_score = round(max(scores), 1) if scores else 0.0
+        class_counts: dict[str, int] = {}
+        for r in s["discoveries"]:
+            cls_key = str(r.get("graph_class_human") or r.get("graph_class") or "connected")
+            class_counts[cls_key] = class_counts.get(cls_key, 0) + 1
         out = {
             "id": s["id"],
             "title": s["title"],
@@ -331,6 +340,11 @@ class DiscoverySessionManager:
             "elapsed_sec": round(elapsed, 1),
             "remaining_sec": round(remaining, 1),
             "progress_pct": round(min(100.0, (elapsed / allotted_sec) * 100.0), 1),
+            "candidates_per_min": rate_per_min,
+            "avg_score": avg_score,
+            "top_score": top_score,
+            "class_counts": class_counts,
+            "score_history": [round(sc, 1) for sc in scores[-40:]],
             "current_thought": s["current_thought"],
             "current_latex": s["current_latex"],
             "stats": dict(s["stats"]),
@@ -340,6 +354,7 @@ class DiscoverySessionManager:
         }
         if include_discoveries:
             out["discoveries"] = list(reversed(s["discoveries"]))
+            out["thought_log"] = list(reversed(s["thought_log"]))
         return out
 
     def start_session(
@@ -374,6 +389,13 @@ class DiscoverySessionManager:
                 "lemma_bank_size": 0,
             },
             "discoveries": [],
+            "thought_log": [
+                {
+                    "ts": round(0.0, 1),
+                    "tag": "init",
+                    "text": f"Started {mode_clean} discovery session ({self._fmt_label(minutes_clamped)} budget)",
+                }
+            ],
             "report_path": None,
             "error": None,
         }
@@ -389,15 +411,37 @@ class DiscoverySessionManager:
                     return
                 if "stats" in ev:
                     cur["stats"] = dict(ev["stats"])
+                elapsed_ev = round(max(0.0, time.time() - cur["started_at"]), 1)
                 if ev.get("stage") == "thinking":
-                    cur["current_thought"] = str(ev.get("thought", ""))
+                    thought_txt = str(ev.get("thought", ""))
+                    cur["current_thought"] = thought_txt
                     cur["current_latex"] = str(ev.get("latex", ""))
+                    cur["thought_log"].append(
+                        {
+                            "ts": elapsed_ev,
+                            "tag": str(ev.get("stage_tag", "think")),
+                            "text": thought_txt,
+                        }
+                    )
+                    if len(cur["thought_log"]) > 30:
+                        cur["thought_log"] = cur["thought_log"][-30:]
                 elif ev.get("stage") == "discovered":
                     rec = ev.get("record")
                     if isinstance(rec, dict):
                         cur["discoveries"].append(rec)
                         if len(cur["discoveries"]) > 250:
                             cur["discoveries"] = cur["discoveries"][-250:]
+                        st_lbl = str(rec.get("status", "found"))
+                        sc = rec.get("interestingness_score", 0)
+                        cur["thought_log"].append(
+                            {
+                                "ts": elapsed_ev,
+                                "tag": st_lbl,
+                                "text": f"{st_lbl.upper()} (score {sc}) — {rec.get('graph_class_human', '')}",
+                            }
+                        )
+                        if len(cur["thought_log"]) > 30:
+                            cur["thought_log"] = cur["thought_log"][-30:]
 
         def _worker() -> None:
             try:
@@ -413,7 +457,9 @@ class DiscoverySessionManager:
                     use_loaded_model=self.engine.math_model,
                 )
                 with self._lock:
-                    cur = self._sessions[sid]
+                    cur = self._sessions.get(sid)
+                    if cur is None:
+                        return
                     cur["ended_at"] = time.time()
                     cur["status"] = "stopped" if stop_ev.is_set() else "completed"
                     cur["report_path"] = summary.get("report_path")
@@ -424,7 +470,9 @@ class DiscoverySessionManager:
                     )
             except (RuntimeError, ValueError, OSError) as exc:
                 with self._lock:
-                    cur = self._sessions[sid]
+                    cur = self._sessions.get(sid)
+                    if cur is None:
+                        return
                     cur["ended_at"] = time.time()
                     cur["status"] = "error"
                     cur["error"] = str(exc)
@@ -459,6 +507,30 @@ class DiscoverySessionManager:
             if s is None:
                 raise KeyError(f"Unknown discovery session: {session_id}")
             return self._snapshot(s, include_discoveries=True)
+
+    def delete_session(self, session_id: str) -> dict[str, Any]:
+        with self._lock:
+            if session_id not in self._sessions:
+                raise KeyError(f"Unknown discovery session: {session_id}")
+            ev = self._stops.pop(session_id, None)
+            if ev is not None:
+                ev.set()
+            self._sessions.pop(session_id, None)
+        return {"deleted": session_id}
+
+    def get_markdown_report(self, session_id: str | None = None) -> str:
+        with self._lock:
+            if session_id and session_id in self._sessions:
+                s = self._sessions[session_id]
+                return render_discovery_markdown(
+                    list(s["discoveries"]),
+                    dict(s["stats"]),
+                    title=f"CROP {s['title']} ({s['mode']})",
+                )
+        md_disk = self.engine.repo_root / "data" / "discoveries" / "discovery_report.md"
+        if md_disk.is_file():
+            return md_disk.read_text(encoding="utf-8")
+        return render_discovery_markdown([], {}, title="CROP Autonomous Discovery Dossier")
 
     def get_report_payload(self, session_id: str | None = None) -> dict[str, Any]:
         with self._lock:
@@ -760,6 +832,19 @@ def _make_handler(engine: CROPEngineState) -> type[BaseHTTPRequestHandler]:
                 self.wfile.write(data)
                 return
 
+            if path == "/api/discovery/export_md":
+                qs = urllib.parse.parse_qs(parsed.query)
+                sid = qs.get("id", [""])[0] or None
+                md_text = engine.discovery_manager.get_markdown_report(sid)
+                data = md_text.encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/markdown; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="crop_discovery_report.md"')
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
             # Serve built static bundle from app/static/
             rel = path.lstrip("/") or "index.html"
             target = (engine.static_dir / rel).resolve()
@@ -840,6 +925,15 @@ def _make_handler(engine: CROPEngineState) -> type[BaseHTTPRequestHandler]:
                     body = self._read_json()
                     snap = engine.discovery_manager.stop_session(str(body.get("session_id", "")))
                     self._send_json(HTTPStatus.OK, snap)
+                except (KeyError, ValueError, json.JSONDecodeError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+
+            if parsed.path == "/api/discovery/delete":
+                try:
+                    body = self._read_json()
+                    res = engine.discovery_manager.delete_session(str(body.get("session_id", "")))
+                    self._send_json(HTTPStatus.OK, res)
                 except (KeyError, ValueError, json.JSONDecodeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return

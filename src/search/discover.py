@@ -208,6 +208,74 @@ def _score_discovery(
     return round(float(np.clip(58.0 + tightness + class_bonus - comp_pen, 15.0, 96.0)), 2)
 
 
+def render_discovery_markdown(
+    records: list[dict[str, Any]],
+    stats: dict[str, Any],
+    *,
+    title: str = "CROP Autonomous Discovery Dossier",
+    top_n: int = 25,
+) -> str:
+    """Render an AI-ready and mathematician-ready Markdown briefing of noteworthy discoveries."""
+    ranked = sorted(records, key=lambda r: float(r.get("interestingness_score", 0.0)), reverse=True)
+    lines: list[str] = [
+        f"# {title}",
+        "",
+        f"Generated: `{datetime.now(UTC).isoformat()}`",
+        "",
+        "## Run Summary",
+        "",
+        f"- **Candidates tested**: {stats.get('candidates_tested', len(records))}",
+        f"- **Proved theorems**: {stats.get('proved', 0)} (Lemmas promoted: +{stats.get('lemmas_promoted', 0)}, LemmaBank size: {stats.get('lemma_bank_size', 0)})",
+        f"- **Disproved conjectures**: {stats.get('disproved', 0)} (Hidden CE-RL counterexamples: {stats.get('disproved_cerl', 0)})",
+        f"- **Open / Extremal survivors**: {stats.get('open_created', 0)}",
+        f"- **Mode**: `{stats.get('mode', 'mixed')}`",
+        "",
+        f"## Top {min(top_n, len(ranked))} Noteworthy Discoveries",
+        "",
+    ]
+    if not ranked:
+        lines.append("_No discoveries recorded yet._")
+        return "\n".join(lines) + "\n"
+
+    for idx, rec in enumerate(ranked[:top_n], 1):
+        status = str(rec.get("status", "unknown")).upper()
+        score = float(rec.get("interestingness_score", 0.0))
+        cls_h = rec.get("graph_class_human", rec.get("graph_class", "connected graphs"))
+        tex = str(rec.get("latex", ""))
+        lines.append(f"### {idx}. [{status}] Score {score:.1f} — {cls_h}")
+        lines.append("")
+        lines.append(f"$$ {tex} $$")
+        lines.append("")
+        if rec.get("proof"):
+            pr = rec["proof"]
+            promo = " · Promoted to LemmaBank" if pr.get("promoted_to_lemma_bank") else ""
+            lines.append(f"- **Proof**: Closed in {pr.get('proved_in_steps', 0)} verified step(s){promo}")
+            for step in pr.get("human_steps", []):
+                lines.append(f"  - {step}")
+        if rec.get("counterexample"):
+            ce = rec["counterexample"]
+            named = f" ({ce['named_graph']})" if ce.get("named_graph") else ""
+            lines.append(
+                f"- **Counterexample**: `{ce.get('graph6', '')}`{named} "
+                f"({ce.get('num_nodes', '?')} vertices, {ce.get('num_edges', '?')} edges, "
+                f"method: `{ce.get('discovery_method', 'screen')}`)"
+            )
+            if ce.get("margin_50dp"):
+                lines.append(f"- **50-digit violation margin**: `{ce['margin_50dp']}`")
+        if rec.get("extremal"):
+            ex = rec["extremal"]
+            lines.append(
+                f"- **Extremal sharpness**: best gap `{ex.get('best_margin')}` "
+                f"(witness `{ex.get('sharpest_witness_graph6', '')}`, n={ex.get('sharpest_witness_nodes', '?')})"
+            )
+            if ex.get("saliency_drivers"):
+                lines.append(f"- **Key spectral/structural drivers**: {', '.join(ex['saliency_drivers'])}")
+        if rec.get("pipeline_trace"):
+            lines.append("- **Verification trace**: " + " → ".join(rec["pipeline_trace"]))
+        lines.append("")
+    return "\n".join(lines) + "\n"
+
+
 def _write_report(
     disc_dir: Path,
     master_records: list[dict[str, Any]],
@@ -215,15 +283,18 @@ def _write_report(
     device: torch.device,
 ) -> Path:
     report_path = disc_dir / "discovery_report.json"
+    md_path = disc_dir / "discovery_report.md"
     ranked = sorted(master_records, key=lambda r: float(r.get("interestingness_score", 0.0)), reverse=True)
     report = {
         "generated_at_utc": datetime.now(UTC).isoformat(),
         "device": str(device),
         "run_summary": stats,
         "master_log_path": str(disc_dir / "discoveries_master_log.jsonl"),
+        "markdown_report_path": str(md_path),
         "top_noteworthy_discoveries": ranked[:50],
     }
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    md_path.write_text(render_discovery_markdown(master_records, stats), encoding="utf-8")
     return report_path
 
 
@@ -356,6 +427,7 @@ def run_discovery_loop(
             _emit(
                 {
                     "stage": "thinking",
+                    "stage_tag": "screen",
                     "thought": f"Screening {base['graph_class_human']} candidate #{stats['candidates_tested']} on 64 graphs...",
                     "latex": base["latex"],
                     "stats": dict(stats),
@@ -439,6 +511,7 @@ def run_discovery_loop(
                 _emit(
                     {
                         "stage": "thinking",
+                        "stage_tag": "prove",
                         "thought": f"Passed 64-graph screen! Searching symbolic proof via MCTS ({simulations} sims)...",
                         "latex": base["latex"],
                         "stats": dict(stats),
@@ -509,6 +582,7 @@ def run_discovery_loop(
             _emit(
                 {
                     "stage": "thinking",
+                    "stage_tag": "refute",
                     "thought": "Unclosed in MCTS — evolving counterexamples via CE-RL (4 to 10 vertices)...",
                     "latex": base["latex"],
                     "stats": dict(stats),
@@ -581,6 +655,7 @@ def run_discovery_loop(
             _emit(
                 {
                     "stage": "thinking",
+                    "stage_tag": "extremal",
                     "thought": "Survived CE-RL — running extremal sharpness & spectral saliency probe...",
                     "latex": base["latex"],
                     "stats": dict(stats),
@@ -639,6 +714,15 @@ def run_discovery_loop(
 
             if len(master_records) % 10 == 0:
                 _write_report(disc_dir, master_records, stats, device)
+                if console is not None:
+                    rem_sec = max(0.0, deadline - time.perf_counter())
+                    top_sc = max((float(r.get("interestingness_score", 0.0)) for r in master_records), default=0.0)
+                    console.rule(
+                        f"[dim]Checkpoint · {_fmt_duration(elapsed_now)} elapsed · {_fmt_duration(rem_sec)} left · "
+                        f"{rate:.1f}/m · P:{stats['proved']} D:{stats['disproved']} (CE:{stats['disproved_cerl']}) "
+                        f"O:{stats['open_created']} · Top:{top_sc:.1f} · Bank:{len(lemma_bank)}[/dim]",
+                        style="bright_black",
+                    )
             if cooldown_ms > 0:
                 time.sleep(cooldown_ms / 1000.0)
     except KeyboardInterrupt:
@@ -651,6 +735,7 @@ def run_discovery_loop(
     report_path = _write_report(disc_dir, master_records, stats, device)
     stats["master_log_path"] = str(master_log_path)
     stats["report_path"] = str(report_path)
+    stats["report_md_path"] = str(disc_dir / "discovery_report.md")
 
     if console is not None and Table is not None and master_records:
         top10 = sorted(master_records, key=lambda r: float(r.get("interestingness_score", 0.0)), reverse=True)[:10]
@@ -676,6 +761,8 @@ def run_discovery_loop(
             )
         console.print()
         console.print(tbl)
-        console.print(f"[dim]Master Log: {master_log_path}  |  AI Report: {report_path}[/dim]")
+        console.print(
+            f"[dim]Master Log: {master_log_path}  |  JSON: {report_path}  |  Markdown: {stats['report_md_path']}[/dim]"
+        )
 
     return stats
