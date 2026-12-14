@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -14,20 +16,30 @@ import numpy as np
 import torch
 
 from src.audit.hog_check import identify_named_graph
-from src.dsl.ast_nodes import ConjectureSpec, DSLParseError
+from src.dsl.ast_nodes import ConjectureSpec, DSLParseError, ExprNode
 from src.dsl.generator import (
     ast_complexity,
     is_clean_conjecture,
     sample_clean_inequality,
     sample_random_inequality,
 )
-from src.dsl.tokenizer import ast_hash, to_latex, to_prefix_tokens
+from src.dsl.tokenizer import (
+    ast_hash,
+    canonicalize,
+    encode_conjecture,
+    parse_relation_prefix,
+    to_latex,
+    to_prefix_tokens,
+)
 from src.kernel.evaluator import (
     audit_counterexample,
+    build_deep_extremal_battery,
     build_screening_battery,
     evaluate_batch,
 )
+from src.kernel.invariants_fast import compute_tier1
 from src.kernel.lemma_bank import LemmaBank
+from src.kernel.predicates import check_predicate
 from src.kernel.tactics import ProofEnv
 from src.model.transformer import CROPModelConfig, CROPTransformer
 from src.narrator.translator import (
@@ -192,20 +204,336 @@ def _score_discovery(
     proof_steps: int = 0,
     screen_violations: int = 0,
     ce_nodes: int = 0,
+    ce_margin: float | None = None,
     best_margin: float = -10.0,
+    sharpness_gap: float | None = None,
+    touch_count: int = 0,
+    survived_deep: bool = False,
 ) -> float:
-    """Rank discoveries by mathematical interestingness (0..100) for AI/mathematician review."""
-    class_bonus = 8.0 if graph_class != "CLASS_CONN" else 0.0
-    comp_pen = max(0.0, (complexity - 5) * 1.5)
+    """Rank discoveries by mathematical interestingness (0..99.9) without saturating at 99.0."""
+    class_bonus = 5.0 if graph_class != "CLASS_CONN" else 0.0
+    comp_pen = max(0.0, (complexity - 4) * 1.8)
     if status == "proved":
-        base = 65.0 + 7.5 * proof_steps if proof_steps >= 2 else 36.0
-        return round(float(np.clip(base + class_bonus - comp_pen, 5.0, 99.0)), 2)
+        if proof_steps < 2:
+            return round(float(np.clip(32.0 + class_bonus - comp_pen, 5.0, 38.0)), 2)
+        tight_bonus = 16.0 * math.exp(-1.5 * abs(sharpness_gap if sharpness_gap is not None else 5.0))
+        step_bonus = min(18.0, 5.0 * proof_steps)
+        return round(float(np.clip(56.0 + step_bonus + tight_bonus + class_bonus - comp_pen, 20.0, 97.5)), 2)
     if status == "disproved_cerl":
-        return round(float(np.clip(76.0 + 2.2 * ce_nodes + class_bonus - comp_pen, 15.0, 99.0)), 2)
+        near_miss_bonus = 26.0 * math.exp(-3.5 * max(0.0, ce_margin)) if ce_margin is not None else 4.0
+        size_bonus = min(14.0, 1.5 * max(0, ce_nodes - 4))
+        return round(float(np.clip(50.0 + near_miss_bonus + size_bonus + class_bonus - comp_pen, 20.0, 97.5)), 2)
     if status == "disproved_screen":
-        return round(float(np.clip(28.0 - 0.6 * screen_violations - 0.5 * comp_pen, 2.0, 35.0)), 2)
-    tightness = max(0.0, 22.0 - 10.0 * abs(best_margin))
-    return round(float(np.clip(58.0 + tightness + class_bonus - comp_pen, 15.0, 96.0)), 2)
+        return round(float(np.clip(24.0 - 0.5 * screen_violations - 0.5 * comp_pen, 2.0, 28.0)), 2)
+    sharp_bonus = 42.0 * math.exp(-2.2 * abs(best_margin))
+    touch_bonus = min(10.0, 3.0 * touch_count)
+    deep_bonus = 8.0 if survived_deep else 0.0
+    return round(float(np.clip(34.0 + sharp_bonus + touch_bonus + deep_bonus + class_bonus - comp_pen, 15.0, 99.9)), 2)
+
+
+_DALMATIAN_SCALES: tuple[tuple[str, float], ...] = (
+    ("C_QUARTER", 0.25),
+    ("C_THIRD", 1.0 / 3.0),
+    ("C_HALF", 0.5),
+    ("C_TWOTHIRDS", 2.0 / 3.0),
+    ("C_1", 1.0),
+    ("C_THREEHALVES", 1.5),
+    ("C_2", 2.0),
+    ("C_3", 3.0),
+)
+_DALMATIAN_OFFSETS: tuple[tuple[str, str, float], ...] = (
+    ("", "", 0.0),
+    ("ADD", "C_HALF", 0.5),
+    ("ADD", "C_1", 1.0),
+    ("ADD", "C_THREEHALVES", 1.5),
+    ("ADD", "C_2", 2.0),
+    ("SUB", "C_HALF", -0.5),
+    ("SUB", "C_1", -1.0),
+    ("SUB", "C_2", -2.0),
+)
+_DALMATIAN_TARGETS: tuple[str, ...] = (
+    "LAM_1",
+    "ENERGY",
+    "MU_2",
+    "MU_N",
+    "SPEC_GAP",
+    "RANDIC",
+    "HARMONIC",
+    "DIAM",
+    "RAD",
+    "MATCHING",
+    "ZAGREB_1",
+    "WIENER",
+    "M",
+)
+_DALMATIAN_SOURCES: tuple[str, ...] = (
+    "N",
+    "M",
+    "D_MAX",
+    "D_MIN",
+    "D_AVG",
+    "LAM_1",
+    "MU_2",
+    "MU_N",
+    "ENERGY",
+    "RANDIC",
+    "HARMONIC",
+    "DIAM",
+    "RAD",
+    "MATCHING",
+)
+
+
+class _DalmatianProposer:
+    """Data-driven extremal bound fitter with Dalmatian non-dominance filtering."""
+
+    def __init__(self, graphs: list[Any], graph_classes: tuple[str, ...]) -> None:
+        self._invs: list[dict[str, float]] = []
+        self._class_indices: dict[str, list[int]] = {cls: [] for cls in graph_classes}
+        self._accepted_bounds: dict[tuple[str, str], list[np.ndarray]] = {}
+        for g in graphs[:96]:
+            self.add_graph(g, graph_classes)
+
+    def add_graph(self, g: Any, graph_classes: tuple[str, ...]) -> None:
+        if len(self._invs) >= 192:
+            return
+        try:
+            inv = compute_tier1(g)
+        except ValueError:
+            return
+        idx = len(self._invs)
+        self._invs.append(inv)
+        for cls in graph_classes:
+            if check_predicate(g, cls):
+                self._class_indices.setdefault(cls, []).append(idx)
+
+    @staticmethod
+    def _class_degen(graph_class: str) -> set[str]:
+        if graph_class == "CLASS_CUBIC":
+            return {"D_MIN", "D_AVG", "D_MAX", "LAM_1"}
+        if graph_class == "CLASS_TREE":
+            return {"D_MIN"}
+        return set()
+
+    def _is_dominated(self, graph_class: str, target_tok: str, rhs_vals: np.ndarray) -> bool:
+        for prev in self._accepted_bounds.get((graph_class, target_tok), []):
+            if bool(np.all(prev <= rhs_vals + 1e-7)):
+                return True
+        return False
+
+    def _register_bound(self, graph_class: str, target_tok: str, rhs_vals: np.ndarray) -> None:
+        arr = self._accepted_bounds.setdefault((graph_class, target_tok), [])
+        arr.append(rhs_vals)
+        if len(arr) > 48:
+            del arr[0]
+
+    def propose(
+        self,
+        rng: np.random.Generator,
+        graph_class: str,
+        seen: set[str],
+    ) -> ConjectureSpec | None:
+        idxs = self._class_indices.get(graph_class, [])
+        if len(idxs) < 5:
+            return None
+        degen = self._class_degen(graph_class)
+        targets = [t for t in _DALMATIAN_TARGETS if t not in degen]
+        sources = [s for s in _DALMATIAN_SOURCES if s not in degen]
+        if not targets or not sources:
+            return None
+
+        order_targets = list(targets)
+        rng.shuffle(order_targets)
+        for y_tok in order_targets[:4]:
+            y_vec = np.array([self._invs[i][y_tok] for i in idxs], dtype=np.float64)
+            order_sources = [s for s in sources if s != y_tok]
+            rng.shuffle(order_sources)
+
+            # 1) Scaled + shifted single-invariant sharp bounds: y <= c * x + b
+            for x_tok in order_sources[:6]:
+                x_vec = np.array([self._invs[i][x_tok] for i in idxs], dtype=np.float64)
+                scales = list(_DALMATIAN_SCALES)
+                rng.shuffle(scales)
+                for c_tok, c_val in scales:
+                    scaled = c_val * x_vec
+                    for off_op, off_tok, off_val in _DALMATIAN_OFFSETS:
+                        rhs_vec = scaled + off_val
+                        max_diff = float(np.max(y_vec - rhs_vec))
+                        if not (-0.15 <= max_diff <= 0.0):
+                            continue
+                        if self._is_dominated(graph_class, y_tok, rhs_vec):
+                            continue
+                        core = (
+                            ExprNode(x_tok)
+                            if c_tok == "C_1"
+                            else ExprNode("MUL", (ExprNode(c_tok), ExprNode(x_tok)))
+                        )
+                        rhs_node = core if not off_op else ExprNode(off_op, (core, ExprNode(off_tok)))
+                        spec = ConjectureSpec(
+                            graph_class=graph_class,
+                            relation="LEQ",
+                            lhs=ExprNode(y_tok),
+                            rhs=canonicalize(rhs_node),
+                        )
+                        if not is_clean_conjecture(spec, max_complexity=11):
+                            continue
+                        try:
+                            encode_conjecture(spec, mode="CONJECTURE")
+                        except DSLParseError:
+                            continue
+                        if ast_hash(spec) not in seen:
+                            self._register_bound(graph_class, y_tok, rhs_vec)
+                            return spec
+
+            # 2) Sharp two-invariant & radical combinations: y <= x1+x2, y <= min(x1,x2), y <= sqrt(2*x1)
+            for _ in range(8):
+                x1, x2 = str(rng.choice(order_sources)), str(rng.choice(order_sources))
+                if x1 == x2:
+                    continue
+                v1 = np.array([self._invs[i][x1] for i in idxs], dtype=np.float64)
+                v2 = np.array([self._invs[i][x2] for i in idxs], dtype=np.float64)
+                combos: list[tuple[ExprNode, np.ndarray]] = [
+                    (ExprNode("ADD", (ExprNode(x1), ExprNode(x2))), v1 + v2),
+                    (ExprNode("MIN", (ExprNode(x1), ExprNode(x2))), np.minimum(v1, v2)),
+                    (
+                        ExprNode("SQRT", (ExprNode("MUL", (ExprNode("C_2"), ExprNode(x1))),)),
+                        np.sqrt(np.maximum(0.0, 2.0 * v1)),
+                    ),
+                ]
+                for node, rhs_vec in combos:
+                    max_diff = float(np.max(y_vec - rhs_vec))
+                    if not (-0.15 <= max_diff <= 0.0):
+                        continue
+                    if self._is_dominated(graph_class, y_tok, rhs_vec):
+                        continue
+                    spec = ConjectureSpec(
+                        graph_class=graph_class,
+                        relation="LEQ",
+                        lhs=ExprNode(y_tok),
+                        rhs=canonicalize(node),
+                    )
+                    if not is_clean_conjecture(spec, max_complexity=11):
+                        continue
+                    try:
+                        encode_conjecture(spec, mode="CONJECTURE")
+                    except DSLParseError:
+                        continue
+                    if ast_hash(spec) not in seen:
+                        self._register_bound(graph_class, y_tok, rhs_vec)
+                        return spec
+        return None
+
+
+def _propose_gap_refinement(
+    rng: np.random.Generator,
+    near_miss_pool: deque[tuple[ConjectureSpec, float]],
+    loose_pool: deque[tuple[ConjectureSpec, float]],
+    target_class: str,
+    seen: set[str],
+) -> tuple[ConjectureSpec, str] | None:
+    """Tighten loose survivors or relax near-miss refutations using observed violation gaps."""
+    candidates: list[tuple[ConjectureSpec, str]] = []
+    for base_spec, margin in list(near_miss_pool):
+        if base_spec.graph_class != target_class:
+            continue
+        bump = "C_HALF" if margin <= 0.45 else "C_1"
+        candidates.append(
+            (
+                ConjectureSpec(
+                    graph_class=base_spec.graph_class,
+                    relation="LEQ",
+                    lhs=canonicalize(base_spec.lhs),
+                    rhs=canonicalize(ExprNode("ADD", (base_spec.rhs, ExprNode(bump)))),
+                ),
+                f"gap_relax(+{margin:.4f})",
+            )
+        )
+    for base_spec, gap in list(loose_pool):
+        if base_spec.graph_class != target_class:
+            continue
+        trim = "C_1" if gap < -1.5 else "C_HALF"
+        candidates.append(
+            (
+                ConjectureSpec(
+                    graph_class=base_spec.graph_class,
+                    relation="LEQ",
+                    lhs=canonicalize(base_spec.lhs),
+                    rhs=canonicalize(ExprNode("SUB", (base_spec.rhs, ExprNode(trim)))),
+                ),
+                f"gap_tighten({gap:.2f})",
+            )
+        )
+    if not candidates:
+        return None
+    rng.shuffle(candidates)  # type: ignore[arg-type]
+    for cand, tag in candidates:
+        if not is_clean_conjecture(cand, max_complexity=13):
+            continue
+        try:
+            encode_conjecture(cand, mode="CONJECTURE")
+        except DSLParseError:
+            continue
+        if ast_hash(cand) not in seen:
+            return cand, tag
+    return None
+
+
+def _propose_lemma_composition(
+    rng: np.random.Generator,
+    graph_class: str,
+    seen: set[str],
+    specs_cache: list[ConjectureSpec],
+) -> ConjectureSpec | None:
+    """Compose two verified LemmaBank theorems into a higher-order connected conjecture."""
+    compatible = [s for s in specs_cache if s.graph_class in {"CLASS_CONN", graph_class}]
+    if len(compatible) < 2:
+        return None
+    for _ in range(12):
+        i, j = rng.choice(len(compatible), size=2, replace=False)
+        a, b = compatible[int(i)], compatible[int(j)]
+        lhs = canonicalize(ExprNode("ADD", (a.lhs, b.lhs)))
+        rhs = canonicalize(ExprNode("ADD", (a.rhs, b.rhs)))
+        cand = ConjectureSpec(graph_class=graph_class, relation="LEQ", lhs=lhs, rhs=rhs)
+        if not is_clean_conjecture(cand, max_complexity=13):
+            continue
+        try:
+            encode_conjecture(cand, mode="CONJECTURE")
+        except DSLParseError:
+            continue
+        if ast_hash(cand) not in seen:
+            return cand
+    return None
+
+
+def _ranked_noteworthy(master_records: list[dict[str, Any]], limit: int = 50) -> list[dict[str, Any]]:
+    """Select a diverse top-N ranking across open extremals, hidden counterexamples, and proofs."""
+    def _sort_key(rec: dict[str, Any]) -> tuple[float, int]:
+        return (float(rec.get("interestingness_score", 0.0)), -int(rec.get("ast_complexity", 99)))
+
+    open_recs = sorted([r for r in master_records if r.get("status") == "unbroken_extremal"], key=_sort_key, reverse=True)
+    cerl_recs = sorted([r for r in master_records if r.get("status") == "disproved_cerl"], key=_sort_key, reverse=True)
+    proved_recs = sorted([r for r in master_records if r.get("status") == "proved"], key=_sort_key, reverse=True)
+
+    selected: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for bucket, cap in ((open_recs, 20), (cerl_recs, 15), (proved_recs, 15)):
+        for rec in bucket[:cap]:
+            rid = str(rec.get("id", rec.get("ast_hash", "")))
+            if rid not in seen_ids:
+                seen_ids.add(rid)
+                selected.append(rec)
+
+    if len(selected) < limit:
+        for rec in sorted(master_records, key=_sort_key, reverse=True):
+            rid = str(rec.get("id", rec.get("ast_hash", "")))
+            if rid not in seen_ids:
+                seen_ids.add(rid)
+                selected.append(rec)
+                if len(selected) >= limit:
+                    break
+
+    selected.sort(key=_sort_key, reverse=True)
+    return selected[:limit]
 
 
 def render_discovery_markdown(
@@ -216,7 +544,7 @@ def render_discovery_markdown(
     top_n: int = 25,
 ) -> str:
     """Render a structured Markdown summary of verified discoveries."""
-    ranked = sorted(records, key=lambda r: float(r.get("interestingness_score", 0.0)), reverse=True)
+    ranked = _ranked_noteworthy(records, limit=top_n)
     lines: list[str] = [
         f"# {title}",
         "",
@@ -284,14 +612,14 @@ def _write_report(
 ) -> Path:
     report_path = disc_dir / "discovery_report.json"
     md_path = disc_dir / "discovery_report.md"
-    ranked = sorted(master_records, key=lambda r: float(r.get("interestingness_score", 0.0)), reverse=True)
+    ranked = _ranked_noteworthy(master_records, limit=50)
     report = {
         "generated_at_utc": datetime.now(UTC).isoformat(),
         "device": str(device),
         "run_summary": stats,
         "master_log_path": str(disc_dir / "discoveries_master_log.jsonl"),
         "markdown_report_path": str(md_path),
-        "top_noteworthy_discoveries": ranked[:50],
+        "top_noteworthy_discoveries": ranked,
     }
     report_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
     md_path.write_text(render_discovery_markdown(master_records, stats), encoding="utf-8")
@@ -302,7 +630,7 @@ def run_discovery_loop(
     *,
     minutes: float = 30.0,
     max_candidates: int = 0,
-    mode: str = "mixed",
+    mode: str = "research",
     cooldown_ms: int = 15,
     graph_classes: tuple[str, ...] = _DEFAULT_DISCOVERY_CLASSES,
     discoveries_dir: str | Path = "data/discoveries",
@@ -335,7 +663,29 @@ def run_discovery_loop(
     seen = _load_seen_hashes(disc_dir)
 
     rng = np.random.default_rng(seed)
-    battery = build_screening_battery(seed=seed, target_size=64)
+    cls_list = tuple(graph_classes) or _DEFAULT_DISCOVERY_CLASSES
+    battery = build_screening_battery(seed=seed, target_size=128)
+    deep_battery = build_deep_extremal_battery(seed=seed)
+    dalmatian = _DalmatianProposer(battery, cls_list)
+    near_miss_pool: deque[tuple[ConjectureSpec, float]] = deque(maxlen=64)
+    loose_pool: deque[tuple[ConjectureSpec, float]] = deque(maxlen=64)
+    proved_specs_cache: list[ConjectureSpec] = []
+    for fname in ("proved.jsonl", "created_and_proved.jsonl", "lemma_bank.jsonl"):
+        fpath = disc_dir / fname
+        if not fpath.is_file():
+            continue
+        for line in fpath.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+                if isinstance(rec.get("prefix_tokens"), list):
+                    proved_specs_cache.append(
+                        parse_relation_prefix(rec["prefix_tokens"], graph_class=str(rec.get("graph_class", "CLASS_CONN")))
+                    )
+            except (json.JSONDecodeError, DSLParseError, TypeError, KeyError):
+                continue
+
     effective_sims = min(simulations, 32) if device.type == "cpu" else simulations
     effective_ce_gens = min(ce_generations, 4) if device.type == "cpu" else ce_generations
     prover = MCTSProver(model=math_model, device=device, timeout_sec=2.5, seed=seed, lemma_bank=lemma_bank)
@@ -355,11 +705,11 @@ def run_discovery_loop(
         "disproved_cerl": 0,
         "open_created": 0,
         "lemmas_promoted": 0,
+        "trivial_skipped": 0,
         "lemma_bank_size": len(lemma_bank),
         "mode": mode,
     }
     master_records: list[dict[str, Any]] = []
-    cls_list = tuple(graph_classes) or _DEFAULT_DISCOVERY_CLASSES
     stamp = int(time.time())
 
     console = Console() if (verbose and Console is not None) else None
@@ -398,26 +748,55 @@ def run_discovery_loop(
                 if mode == "clean"
                 else ("frontier" if mode == "frontier" else ("clean" if rng.random() < 0.7 else "frontier"))
             )
+            proposal_origin = tier_choice
             spec: ConjectureSpec | None = None
-            for _ in range(25):
-                try:
-                    if mode == "raw":
-                        cand = sample_random_inequality(rng, max_depth=3, allow_tier2=allow_tier2, graph_class=cls_name)
-                    else:
-                        cand = sample_clean_inequality(
-                            rng, tier=tier_choice, allow_tier2=allow_tier2, graph_class=cls_name
-                        )
-                        if not is_clean_conjecture(cand, max_complexity=13):
-                            continue
-                    h = ast_hash(cand)
-                    if h not in seen:
-                        seen.add(h)
-                        spec = cand
-                        break
-                except DSLParseError:
-                    continue
+
+            if mode == "research":
+                roll = float(rng.random())
+                if roll < 0.45:
+                    dal_cand = dalmatian.propose(rng, cls_name, seen)
+                    if dal_cand is not None:
+                        seen.add(ast_hash(dal_cand))
+                        spec = dal_cand
+                        proposal_origin = "dalmatian_sharp"
+                elif roll < 0.70:
+                    gap_pair = _propose_gap_refinement(rng, near_miss_pool, loose_pool, cls_name, seen)
+                    if gap_pair is not None:
+                        spec, proposal_origin = gap_pair
+                        seen.add(ast_hash(spec))
+                elif roll < 0.80:
+                    comp_cand = _propose_lemma_composition(rng, cls_name, seen, proved_specs_cache)
+                    if comp_cand is not None:
+                        spec = comp_cand
+                        proposal_origin = "lemma_compose"
+                        seen.add(ast_hash(spec))
+
+            if spec is None:
+                for _ in range(25):
+                    try:
+                        if mode == "raw":
+                            cand = sample_random_inequality(rng, max_depth=3, allow_tier2=allow_tier2, graph_class=cls_name)
+                        else:
+                            cand = sample_clean_inequality(
+                                rng, tier=tier_choice, allow_tier2=allow_tier2, graph_class=cls_name
+                            )
+                            if not is_clean_conjecture(cand, max_complexity=13):
+                                continue
+                        h = ast_hash(cand)
+                        if h not in seen:
+                            seen.add(h)
+                            spec = cand
+                            break
+                    except DSLParseError:
+                        continue
             if spec is None:
                 break
+
+            # Pre-MCTS 1-step trivial-domain tautology gate
+            env_gate = ProofEnv(spec)
+            if "TAC_CLOSE_DOMAIN" in env_gate.legal_actions() and env_gate.step("TAC_CLOSE_DOMAIN").done:
+                stats["trivial_skipped"] += 1
+                continue
 
             stats["candidates_tested"] += 1
             cid = f"disc_{stamp}_{stats['candidates_tested']:04d}"
@@ -430,27 +809,30 @@ def run_discovery_loop(
                 {
                     "stage": "thinking",
                     "stage_tag": "screen",
-                    "thought": f"Screening {base['graph_class_human']} candidate #{stats['candidates_tested']} on 64 graphs...",
+                    "thought": f"Screening {base['graph_class_human']} [{proposal_origin}] #{stats['candidates_tested']} on {len(battery)} extremal graphs...",
                     "latex": base["latex"],
                     "stats": dict(stats),
                 }
             )
 
             trace: list[str] = [
-                f"Proposed {tier_choice} conjecture (AST complexity={base['ast_complexity']}) for {base['graph_class_human']}",
-                "Passed simplicity & uniqueness gate",
+                f"Proposed {proposal_origin} conjecture (AST complexity={base['ast_complexity']}) for {base['graph_class_human']}",
+                "Passed simplicity, non-triviality & uniqueness gate",
             ]
 
-            # 1. Fast canonical 64-graph battery screen
+            # 1. Stratified Extremal Library battery screen
             screen_res = evaluate_batch(spec, battery, eps=1e-7)
             violations = [
                 (g, r) for g, r in zip(battery, screen_res, strict=True) if r.valid and r.is_counterexample
             ]
             if violations:
-                g0, _r0 = min(violations, key=lambda pair: pair[0].number_of_nodes())
+                g0, r0 = min(violations, key=lambda pair: pair[0].number_of_nodes())
                 verdict = audit_counterexample(spec, g0, eps=1e-9)
                 if verdict.verified:
                     named = identify_named_graph(g0)
+                    ce_m_float = abs(float(r0.margin))
+                    if 0.0 < ce_m_float < 0.5 and spec.relation in {"LEQ", "LT"}:
+                        near_miss_pool.append((spec, ce_m_float))
                     score = _score_discovery(
                         status="disproved_screen",
                         complexity=base["ast_complexity"],
@@ -458,7 +840,7 @@ def run_discovery_loop(
                         screen_violations=len(violations),
                     )
                     trace.append(
-                        f"Refuted on 64-graph battery ({len(violations)}/64 violations; smallest={verdict.graph6}, n={g0.number_of_nodes()})"
+                        f"Refuted on {len(battery)}-graph extremal battery ({len(violations)} violations; smallest={verdict.graph6}, n={g0.number_of_nodes()})"
                     )
                     trace.append("Re-verified counterexample at 50-digit mpmath precision")
                     _append_jsonl(
@@ -474,7 +856,7 @@ def run_discovery_loop(
                         **base,
                         "timestamp_utc": datetime.now(UTC).isoformat(),
                         "status": "disproved_screen",
-                        "tier": tier_choice,
+                        "tier": proposal_origin,
                         "interestingness_score": score,
                         "pipeline_trace": trace,
                         "counterexample": {
@@ -484,7 +866,7 @@ def run_discovery_loop(
                             "named_graph": named.name if named else None,
                             "margin_50dp": verdict.margin_50dp,
                             "screen_violations": len(violations),
-                            "discovery_method": "canonical_64_screen",
+                            "discovery_method": "extremal_battery_screen",
                         },
                     }
                     _append_jsonl(master_log_path, master_row)
@@ -504,7 +886,11 @@ def run_discovery_loop(
                         time.sleep(cooldown_ms / 1000.0)
                     continue
 
-            trace.append("Passed 64-graph canonical battery (0/64 violations)")
+            valid_screen_margins = [float(r.margin) for r in screen_res if r.valid]
+            screen_sharpness = max(valid_screen_margins) if valid_screen_margins else -10.0
+            touch_count = sum(1 for m in valid_screen_margins if abs(m) <= 1e-5)
+
+            trace.append(f"Passed {len(battery)}-graph extremal battery (0 violations, touches={touch_count})")
             if _should_stop() or time.perf_counter() >= deadline:
                 break
 
@@ -514,7 +900,7 @@ def run_discovery_loop(
                     {
                         "stage": "thinking",
                         "stage_tag": "prove",
-                        "thought": f"Passed 64-graph screen! Searching symbolic proof via MCTS ({effective_sims} sims)...",
+                        "thought": f"Passed {len(battery)}-graph screen! Searching symbolic proof via MCTS ({effective_sims} sims)...",
                         "latex": base["latex"],
                         "stats": dict(stats),
                     }
@@ -538,12 +924,14 @@ def run_discovery_loop(
                         )
                         if promoted:
                             stats["lemmas_promoted"] += 1
+                            proved_specs_cache.append(spec)
                         human_steps = _human_proof_trace(spec, proof_res.tactics)
                         score = _score_discovery(
                             status="proved",
                             complexity=base["ast_complexity"],
                             graph_class=spec.graph_class,
                             proof_steps=len(proof_res.tactics),
+                            sharpness_gap=screen_sharpness,
                         )
                         trace.append(f"Closed symbolic proof via MCTS in {len(proof_res.tactics)} verified step(s)")
                         if promoted:
@@ -556,7 +944,7 @@ def run_discovery_loop(
                             **base,
                             "timestamp_utc": datetime.now(UTC).isoformat(),
                             "status": "proved",
-                            "tier": tier_choice,
+                            "tier": proposal_origin,
                             "interestingness_score": score,
                             "pipeline_trace": trace,
                             "proof": {
@@ -564,6 +952,7 @@ def run_discovery_loop(
                                 "tactics": list(proof_res.tactics),
                                 "human_steps": human_steps,
                                 "promoted_to_lemma_bank": promoted,
+                                "sharpness_gap": round(screen_sharpness, 6),
                             },
                         }
                         _append_jsonl(master_log_path, master_row)
@@ -609,11 +998,18 @@ def run_discovery_loop(
             if ref_res.refuted and ref_res.audit_verdict is not None and ref_res.graph is not None:
                 named = identify_named_graph(ref_res.graph)
                 n_ce = ref_res.graph.number_of_nodes()
+                ce_m = float(ref_res.audit_verdict.margin_50dp)
+                if 0.0 < ce_m < 0.5 and spec.relation in {"LEQ", "LT"}:
+                    near_miss_pool.append((spec, ce_m))
+                if len(battery) < 256:
+                    battery.append(ref_res.graph)
+                    dalmatian.add_graph(ref_res.graph, cls_list)
                 score = _score_discovery(
                     status="disproved_cerl",
                     complexity=base["ast_complexity"],
                     graph_class=spec.graph_class,
                     ce_nodes=n_ce,
+                    ce_margin=ce_m,
                 )
                 trace.append(
                     f"CE-RL evolved {n_ce}-vertex counterexample ({ref_res.audit_verdict.graph6}) in {ref_res.generations_used} gen(s)"
@@ -632,7 +1028,7 @@ def run_discovery_loop(
                     **base,
                     "timestamp_utc": datetime.now(UTC).isoformat(),
                     "status": "disproved_cerl",
-                    "tier": tier_choice,
+                    "tier": proposal_origin,
                     "interestingness_score": score,
                     "pipeline_trace": trace,
                     "counterexample": {
@@ -655,7 +1051,7 @@ def run_discovery_loop(
                     console.print(
                         f"[dim]#{stats['candidates_tested']:04d} | {_fmt_duration(elapsed_now)} | {rate:.1f}/m[/dim] "
                         f"[magenta bold]HIDDEN CE (n={n_ce})[/magenta bold] [cyan]score={score:>5.1f}[/cyan]  "
-                        f"{pretty_stmt}  [dim]({ref_res.audit_verdict.graph6})[/dim]"
+                        f"{pretty_stmt}  [dim]({ref_res.audit_verdict.graph6}, margin={ce_m:.4g})[/dim]"
                     )
                 elif verbose:
                     print(f"[{cid}] DISPROVED (CE-RL n={n_ce}, score={score}) {cls_name}: {base['latex']}")
@@ -666,31 +1062,118 @@ def run_discovery_loop(
             if _should_stop() or time.perf_counter() >= deadline:
                 break
 
-            # 4. Extremal witness + open candidate log
+            # 4. Extremal witness + Deep n<=30 survivor confirmation gate
             _emit(
                 {
                     "stage": "thinking",
                     "stage_tag": "extremal",
-                    "thought": "Survived CE-RL — running extremal sharpness & spectral saliency probe...",
+                    "thought": "Survived CE-RL — running extremal probe & n<=30 confirmation battery...",
                     "latex": base["latex"],
                     "stats": dict(stats),
                 }
             )
             ext_res = ext_opt.optimize(spec, order=6)
+            best_gap = float(max(ext_res.best_margin, screen_sharpness))
+            survived_deep = False
+            deep_refuted = False
+            if abs(best_gap) <= 1.0 and deep_battery:
+                deep_res = evaluate_batch(spec, deep_battery, eps=1e-7)
+                deep_viol = [
+                    (g, r) for g, r in zip(deep_battery, deep_res, strict=True) if r.valid and r.is_counterexample
+                ]
+                if deep_viol:
+                    g_deep, _r_deep = min(deep_viol, key=lambda pair: pair[0].number_of_nodes())
+                    verdict_d = audit_counterexample(spec, g_deep, eps=1e-9)
+                    if verdict_d.verified:
+                        deep_refuted = True
+                        named_d = identify_named_graph(g_deep)
+                        n_ce = g_deep.number_of_nodes()
+                        ce_m = float(verdict_d.margin_50dp)
+                        if 0.0 < ce_m < 0.5 and spec.relation in {"LEQ", "LT"}:
+                            near_miss_pool.append((spec, ce_m))
+                        if len(battery) < 256:
+                            battery.append(g_deep)
+                            dalmatian.add_graph(g_deep, cls_list)
+                        score = _score_discovery(
+                            status="disproved_cerl",
+                            complexity=base["ast_complexity"],
+                            graph_class=spec.graph_class,
+                            ce_nodes=n_ce,
+                            ce_margin=ce_m,
+                        )
+                        trace.append(f"Refuted on deep n<=30 extremal battery ({verdict_d.graph6}, n={n_ce})")
+                        _append_jsonl(
+                            disc_dir / "disproved.jsonl",
+                            {
+                                **base,
+                                "graph6": verdict_d.graph6,
+                                "margin_50dp": verdict_d.margin_50dp,
+                                "source": "autonomous_discover_deep30",
+                            },
+                        )
+                        master_row = {
+                            **base,
+                            "timestamp_utc": datetime.now(UTC).isoformat(),
+                            "status": "disproved_cerl",
+                            "tier": proposal_origin,
+                            "interestingness_score": score,
+                            "pipeline_trace": trace,
+                            "counterexample": {
+                                "graph6": verdict_d.graph6,
+                                "num_nodes": n_ce,
+                                "num_edges": g_deep.number_of_edges(),
+                                "named_graph": named_d.name if named_d else None,
+                                "margin_50dp": verdict_d.margin_50dp,
+                                "generations_used": 0,
+                                "discovery_method": "deep_extremal_30",
+                            },
+                        }
+                        _append_jsonl(master_log_path, master_row)
+                        master_records.append(master_row)
+                        stats["disproved"] += 1
+                        stats["disproved_cerl"] += 1
+                        stats["lemma_bank_size"] = len(lemma_bank)
+                        _emit({"stage": "discovered", "record": master_row, "stats": dict(stats)})
+                        if console is not None:
+                            console.print(
+                                f"[dim]#{stats['candidates_tested']:04d} | {_fmt_duration(elapsed_now)} | {rate:.1f}/m[/dim] "
+                                f"[magenta bold]DEEP CE (n={n_ce})[/magenta bold] [cyan]score={score:>5.1f}[/cyan]  "
+                                f"{pretty_stmt}  [dim]({verdict_d.graph6}, margin={ce_m:.4g})[/dim]"
+                            )
+                else:
+                    deep_margins = [float(r.margin) for r in deep_res if r.valid]
+                    if deep_margins:
+                        best_gap = float(max(best_gap, max(deep_margins)))
+                        touch_count = max(touch_count, sum(1 for m in deep_margins if abs(m) <= 1e-5))
+                    survived_deep = True
+                    trace.append(f"Survived deep n<=30 extremal confirmation ({len(deep_battery)} graphs, touches={touch_count})")
+
+            if deep_refuted:
+                if cooldown_ms > 0:
+                    time.sleep(cooldown_ms / 1000.0)
+                continue
+
+            if best_gap < -1.0 and spec.relation in {"LEQ", "LT"}:
+                loose_pool.append((spec, best_gap))
+
             top0 = ext_res.top_graphs[0] if ext_res.top_graphs else {}
             saliency_human = [_HUMAN_INV_NAME.get(k, k) for k, _ in ext_res.saliency_ranking[:3]]
             score = _score_discovery(
                 status="unbroken_extremal",
                 complexity=base["ast_complexity"],
                 graph_class=spec.graph_class,
-                best_margin=ext_res.best_margin,
+                best_margin=best_gap,
+                touch_count=touch_count,
+                survived_deep=survived_deep,
             )
-            trace.append(f"Survived CE-RL search; extremal probe best margin = {ext_res.best_margin:.4f}")
+            trace.append(f"Survived CE-RL search; extremal best gap = {best_gap:.4f} (touches={touch_count})")
             _append_jsonl(
                 disc_dir / "extremal.jsonl",
                 {
                     **base,
-                    "best_margin": ext_res.best_margin,
+                    "best_margin": best_gap,
+                    "touch_count": touch_count,
+                    "survived_deep": survived_deep,
                     "top_graphs": ext_res.top_graphs,
                     "source": "autonomous_discover",
                 },
@@ -700,11 +1183,13 @@ def run_discovery_loop(
                 **base,
                 "timestamp_utc": datetime.now(UTC).isoformat(),
                 "status": "unbroken_extremal",
-                "tier": tier_choice,
+                "tier": proposal_origin,
                 "interestingness_score": score,
                 "pipeline_trace": trace,
                 "extremal": {
-                    "best_margin": round(float(ext_res.best_margin), 6),
+                    "best_margin": round(float(best_gap), 6),
+                    "touch_count": touch_count,
+                    "survived_deep_30": survived_deep,
                     "sharpest_witness_graph6": top0.get("graph6"),
                     "sharpest_witness_nodes": top0.get("num_nodes"),
                     "saliency_drivers": saliency_human,
@@ -719,11 +1204,11 @@ def run_discovery_loop(
                 console.print(
                     f"[dim]#{stats['candidates_tested']:04d} | {_fmt_duration(elapsed_now)} | {rate:.1f}/m[/dim] "
                     f"[yellow]OPEN/EXTREMAL[/yellow] [cyan]score={score:>5.1f}[/cyan]  {pretty_stmt}  "
-                    f"[dim](gap={ext_res.best_margin:.4f})[/dim]"
+                    f"[dim](gap={best_gap:.4f}, touches={touch_count})[/dim]"
                 )
             elif verbose:
                 print(
-                    f"[{cid}] OPEN/EXTREMAL (score={score}, margin={ext_res.best_margin:.4f}) "
+                    f"[{cid}] OPEN/EXTREMAL (score={score}, margin={best_gap:.4f}) "
                     f"{cls_name}: {base['latex']}"
                 )
 
@@ -753,7 +1238,7 @@ def run_discovery_loop(
     stats["report_md_path"] = str(disc_dir / "discovery_report.md")
 
     if console is not None and Table is not None and master_records:
-        top10 = sorted(master_records, key=lambda r: float(r.get("interestingness_score", 0.0)), reverse=True)[:10]
+        top10 = _ranked_noteworthy(master_records, limit=10)
         tbl = Table(title=f"Top Noteworthy Discoveries ({_fmt_duration(stats['elapsed_sec'])})", border_style="bright_black")
         tbl.add_column("#", justify="right", style="dim")
         tbl.add_column("Score", justify="right", style="cyan")

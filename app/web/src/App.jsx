@@ -109,7 +109,13 @@ function parseDiscoveryCommand(raw) {
     else if (unit.startsWith('s')) minutes = Math.max(0.25, val / 60);
     else minutes = val;
   }
-  const mode = low.includes('clean') ? 'clean' : low.includes('frontier') ? 'frontier' : 'mixed';
+  const mode = low.includes('clean')
+    ? 'clean'
+    : low.includes('frontier')
+      ? 'frontier'
+      : low.includes('mixed')
+        ? 'mixed'
+        : 'research';
   const allow_tier2 = low.includes('tier2') || low.includes('np');
   return { minutes, mode, allow_tier2 };
 }
@@ -160,7 +166,7 @@ export default function App() {
   const [sessionClassFilter, setSessionClassFilter] = useState('all');
   const [sessionSearch, setSessionSearch] = useState('');
   const [customMinutes, setCustomMinutes] = useState(30);
-  const [customMode, setCustomMode] = useState('mixed');
+  const [customMode, setCustomMode] = useState('research');
   const [pinnedHashes, setPinnedHashes] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('crop_pinned_discoveries_v1') || '[]');
@@ -275,7 +281,7 @@ export default function App() {
     }
   };
 
-  const startDiscoverySession = async ({ minutes = 30, mode = 'mixed', allow_tier2 = false } = {}) => {
+  const startDiscoverySession = async ({ minutes = 30, mode = 'research', allow_tier2 = false } = {}) => {
     const res = await fetch('/api/discovery/start', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1480,6 +1486,7 @@ export default function App() {
                   value={customMode}
                   onChange={e => setCustomMode(e.target.value)}
                 >
+                  <option value="research">Research (Sharp)</option>
                   <option value="mixed">Mixed</option>
                   <option value="clean">Clean</option>
                   <option value="frontier">Frontier</option>
@@ -1496,7 +1503,7 @@ export default function App() {
                 <button
                   type="button"
                   className="run-btn"
-                  onClick={() => startDiscoverySession({ minutes: 360, mode: 'mixed' }).then(s => openDiscoverySession(s.id))}
+                  onClick={() => startDiscoverySession({ minutes: 360, mode: 'research' }).then(s => openDiscoverySession(s.id))}
                 >
                   Start 6h Overnight
                 </button>

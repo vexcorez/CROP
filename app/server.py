@@ -361,12 +361,12 @@ class DiscoverySessionManager:
         self,
         *,
         minutes: float = 30.0,
-        mode: str = "mixed",
+        mode: str = "research",
         allow_tier2: bool = False,
         cooldown_ms: int = 15,
     ) -> dict[str, Any]:
         minutes_clamped = max(0.25, min(720.0, float(minutes)))
-        mode_clean = mode if mode in {"clean", "frontier", "mixed", "raw"} else "mixed"
+        mode_clean = mode if mode in {"research", "clean", "frontier", "mixed", "raw"} else "research"
         sid = f"disc-{int(time.time() * 1000)}"
         stop_ev = threading.Event()
         session: dict[str, Any] = {
@@ -911,7 +911,7 @@ def _make_handler(engine: CROPEngineState) -> type[BaseHTTPRequestHandler]:
                     body = self._read_json()
                     snap = engine.discovery_manager.start_session(
                         minutes=float(body.get("minutes", 30.0)),
-                        mode=str(body.get("mode", "mixed")),
+                        mode=str(body.get("mode", "research")),
                         allow_tier2=bool(body.get("allow_tier2", False)),
                         cooldown_ms=int(body.get("cooldown_ms", 15)),
                     )

@@ -409,8 +409,50 @@ def audit_counterexample(
     )
 
 
+def _crown_graph(k: int) -> nx.Graph:
+    """Return the crown graph K_{k,k} minus a perfect matching (2k vertices, (k-1)-regular bipartite)."""
+    G = nx.complete_bipartite_graph(k, k)
+    for i in range(k):
+        G.remove_edge(i, k + i)
+    return G
+
+
+def _friendship_graph(k: int) -> nx.Graph:
+    """Return the friendship graph F_k (k triangles sharing one hub vertex)."""
+    G = nx.Graph()
+    for i in range(k):
+        u, v = 1 + 2 * i, 2 + 2 * i
+        G.add_edges_from([(0, u), (0, v), (u, v)])
+    return G
+
+
+def _stacked_planar_triangulation(n: int) -> nx.Graph:
+    """Build a deterministic maximal planar graph (Apollonian network) on n >= 4 vertices."""
+    G = nx.complete_graph(3)
+    faces: list[tuple[int, int, int]] = [(0, 1, 2)]
+    next_v = 3
+    while next_v < n:
+        a, b, c = faces[next_v % len(faces)]
+        v = next_v
+        G.add_edges_from([(v, a), (v, b), (v, c)])
+        faces[next_v % len(faces)] = (a, b, v)
+        faces.append((b, c, v))
+        faces.append((a, c, v))
+        next_v += 1
+    return G
+
+
+def _broom_tree(n: int, leaves: int) -> nx.Graph:
+    """Build a broom tree on n vertices: star of `leaves` leaves attached to a path tail."""
+    tail = max(2, n - leaves)
+    G = nx.path_graph(tail)
+    for i in range(tail, n):
+        G.add_edge(0, i)
+    return G
+
+
 def build_screening_battery(seed: int = 42, target_size: int = 500) -> list[nx.Graph]:
-    """Build a deterministic 500-graph canonical screening battery (n in [3, 24])."""
+    """Build a deterministic stratified screening battery spanning n in [3, 30] and extremal families."""
     rng = np.random.default_rng(seed)
     graphs: list[nx.Graph] = []
     seen_g6: set[bytes] = set()
@@ -418,15 +460,15 @@ def build_screening_battery(seed: int = 42, target_size: int = 500) -> list[nx.G
     def _add(g: nx.Graph) -> None:
         if len(graphs) >= target_size:
             return
-        if g.number_of_nodes() < 3 or g.number_of_nodes() > 24 or not nx.is_connected(g):
+        if g.number_of_nodes() < 3 or g.number_of_nodes() > 30 or not nx.is_connected(g):
             return
         g6 = nx.to_graph6_bytes(g, header=False).strip()
         if g6 not in seen_g6:
             seen_g6.add(g6)
             graphs.append(g)
 
-    # Paths, cycles, stars, complete, wheels
-    for n in range(3, 25):
+    # 1. Core small canonical graphs (n in [3, 7])
+    for n in range(3, 8):
         _add(nx.path_graph(n))
         _add(nx.cycle_graph(n))
         _add(nx.star_graph(n - 1))
@@ -434,32 +476,75 @@ def build_screening_battery(seed: int = 42, target_size: int = 500) -> list[nx.G
         if n >= 4:
             _add(nx.wheel_graph(n))
 
-    # Complete bipartite graphs K_{a, b}
-    for a in range(2, 13):
-        for b in range(a, 25 - a):
-            _add(nx.complete_bipartite_graph(a, b))
-
-    # Named canonical graphs (n <= 24)
+    # 2. Cubic, prisms, generalized Petersen & symmetric graphs (guaranteed >= 10 cubics even at size=64)
     for named in (
+        nx.complete_graph(4),
+        nx.complete_bipartite_graph(3, 3),
+        nx.circular_ladder_graph(4),
+        nx.circular_ladder_graph(5),
+        nx.circular_ladder_graph(6),
         nx.petersen_graph(),
-        nx.dodecahedral_graph(),
-        nx.icosahedral_graph(),
-        nx.octahedral_graph(),
-        nx.tetrahedral_graph(),
         nx.cubical_graph(),
         nx.moebius_kantor_graph(),
+        nx.heawood_graph(),
         nx.pappus_graph(),
         nx.desargues_graph(),
-        nx.heawood_graph(),
+        nx.dodecahedral_graph(),
     ):
         _add(named)
+    for n_cub in (8, 10, 12, 14, 16):
+        _add(nx.random_regular_graph(3, n_cub, seed=int(rng.integers(0, 2**31 - 1))))
 
-    # Random trees (n in [4, 24])
-    for n in range(4, 25):
-        for _ in range(4):
-            _add(nx.random_labeled_tree(n, seed=int(rng.integers(0, 2**31 - 1))))
+    # 3. Complete bipartite K_{a,b} & Crown graphs
+    for a, b in ((2, 2), (2, 3), (2, 4), (2, 6), (3, 3), (3, 4), (3, 5), (4, 4), (4, 5), (5, 5), (4, 8)):
+        _add(nx.complete_bipartite_graph(a, b))
+    for k_cr in (3, 4, 5, 6):
+        _add(_crown_graph(k_cr))
 
-    # Connected Erdos-Renyi graphs across densities
+    # 4. Bridged outliers: Barbell & Lollipop graphs
+    for k_b, p_b in ((3, 1), (3, 2), (4, 1), (4, 2), (5, 2)):
+        _add(nx.barbell_graph(k_b, p_b))
+    for k_l, p_l in ((3, 2), (3, 4), (4, 2), (4, 4), (5, 3), (6, 4)):
+        _add(nx.lollipop_graph(k_l, p_l))
+
+    # 5. Triangle-rich Friendship graphs F_k
+    for k_f in (2, 3, 4, 5, 6):
+        _add(_friendship_graph(k_f))
+
+    # 6. Planar Triangulations
+    _add(nx.octahedral_graph())
+    _add(nx.icosahedral_graph())
+    for n_tri in (5, 6, 7, 8, 10, 12, 16):
+        _add(_stacked_planar_triangulation(n_tri))
+
+    # 7. Extremal & random trees (brooms + labeled trees)
+    for n_br in (6, 8, 10, 12, 16):
+        _add(_broom_tree(n_br, max(3, n_br // 2)))
+    for n_tr in (5, 7, 9, 11, 14, 18):
+        _add(nx.random_labeled_tree(n_tr, seed=int(rng.integers(0, 2**31 - 1))))
+
+    # 8. Remaining slots: broader canonical orders (n up to 30) and connected ER graphs
+    for n in range(8, 31):
+        if len(graphs) >= target_size:
+            break
+        _add(nx.path_graph(n))
+        _add(nx.cycle_graph(n))
+        _add(nx.star_graph(n - 1))
+        if n <= 24:
+            _add(nx.complete_graph(n))
+            _add(nx.wheel_graph(n))
+
+    for a in range(2, 15):
+        if len(graphs) >= target_size:
+            break
+        for b in range(a, 31 - a):
+            _add(nx.complete_bipartite_graph(a, b))
+
+    for n in range(18, 31, 2):
+        if len(graphs) >= target_size:
+            break
+        _add(nx.random_regular_graph(3, n, seed=int(rng.integers(0, 2**31 - 1))))
+
     while len(graphs) < target_size:
         n = int(rng.integers(4, 25))
         p = float(rng.uniform(0.15, 0.85))
@@ -467,3 +552,36 @@ def build_screening_battery(seed: int = 42, target_size: int = 500) -> list[nx.G
         _add(g)
 
     return graphs
+
+
+def build_deep_extremal_battery(seed: int = 42) -> list[nx.Graph]:
+    """Return a curated ~220-graph extremal confirmation battery spanning n in [3, 30]."""
+    rng = np.random.default_rng(seed + 101)
+    base = build_screening_battery(seed=seed + 17, target_size=220)
+    seen_g6 = {nx.to_graph6_bytes(g, header=False).strip() for g in base}
+    extras: list[nx.Graph] = []
+    candidates = [
+        nx.barbell_graph(6, 4),
+        nx.barbell_graph(8, 6),
+        nx.lollipop_graph(8, 10),
+        nx.complete_bipartite_graph(10, 18),
+        nx.complete_bipartite_graph(12, 16),
+        _crown_graph(8),
+        _crown_graph(10),
+        _friendship_graph(8),
+        _friendship_graph(12),
+        _stacked_planar_triangulation(22),
+        _stacked_planar_triangulation(28),
+        _broom_tree(24, 14),
+        _broom_tree(30, 18),
+        nx.random_regular_graph(3, 20, seed=int(rng.integers(0, 2**31 - 1))),
+        nx.random_regular_graph(3, 24, seed=int(rng.integers(0, 2**31 - 1))),
+        nx.random_regular_graph(3, 28, seed=int(rng.integers(0, 2**31 - 1))),
+    ]
+    for g in candidates:
+        if 3 <= g.number_of_nodes() <= 30 and nx.is_connected(g):
+            g6 = nx.to_graph6_bytes(g, header=False).strip()
+            if g6 not in seen_g6:
+                seen_g6.add(g6)
+                extras.append(g)
+    return (extras + base)[:220]

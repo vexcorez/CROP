@@ -97,3 +97,32 @@ def test_class_specific_tactics_close_formally() -> None:
             assert tac in env.legal_actions(), f"{tac} not legal on {cls_tok} {prefix} (goal={env.goal})"
             assert env.step(tac).valid
         assert env.done, f"Failed to close {cls_tok} {prefix} (goal={env.goal})"
+
+
+def test_new_classical_bounds_sound_across_500_graphs() -> None:
+    """Verify all newly added ProofEnv axioms hold on the 500-graph battery and close formally."""
+    from src.kernel.evaluator import build_screening_battery, evaluate_batch
+
+    battery = build_screening_battery(seed=42, target_size=500)
+    sound_cases: list[tuple[list[str], str, list[str]]] = [
+        (["LEQ", "MU_N", "MUL", "C_2", "D_MAX"], "CLASS_CONN", ["TAC_TRANSITIVE_UB", "TAC_CLOSE_DOMAIN"]),
+        (["LEQ", "HARMONIC", "RANDIC"], "CLASS_CONN", ["TAC_TRANSITIVE_UB", "TAC_CLOSE_DOMAIN"]),
+        (["LEQ", "M", "WIENER"], "CLASS_CONN", ["TAC_TRANSITIVE_LB", "TAC_CLOSE_DOMAIN"]),
+        (["LEQ", "C_2", "ENERGY"], "CLASS_CONN", ["TAC_CLOSE_DOMAIN"]),
+        (["LEQ", "LAM_2", "LAM_1"], "CLASS_CONN", ["TAC_TRANSITIVE_UB", "TAC_CLOSE_DOMAIN"]),
+        (["LEQ", "D_MIN", "C_1"], "CLASS_TREE", ["TAC_CLOSE_DOMAIN"]),
+        (["LEQ", "MU_2", "D_MIN"], "CLASS_TREE", ["TAC_TRANSITIVE_UB", "TAC_CLOSE_DOMAIN"]),
+        (["LEQ", "MU_2", "D_MIN"], "CLASS_BIP", ["TAC_TRANSITIVE_UB", "TAC_CLOSE_DOMAIN"]),
+        (["LEQ", "MU_2", "D_MIN"], "CLASS_TRIFREE", ["TAC_TRANSITIVE_UB", "TAC_CLOSE_DOMAIN"]),
+    ]
+
+    for prefix, cls_tok, plan in sound_cases:
+        spec = parse_relation_prefix(prefix, graph_class=cls_tok)
+        res = evaluate_batch(spec, battery, eps=1e-7)
+        ce = [r for r in res if r.valid and r.is_counterexample]
+        assert not ce, f"Unsound bound {cls_tok} {prefix} refuted on 500-graph battery!"
+        env = ProofEnv(spec)
+        for tac in plan:
+            assert tac in env.legal_actions(), f"{tac} missing on {cls_tok} {prefix} (goal={env.goal})"
+            assert env.step(tac).valid
+        assert env.done, f"Failed to close sound bound {cls_tok} {prefix}"

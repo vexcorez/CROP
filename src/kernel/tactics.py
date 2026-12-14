@@ -62,13 +62,17 @@ def _build_domain_substitutions(
     mapping: dict[str, sympy.Expr] = {
         "N": n_expr,
         "M": m_expr,
-        "D_MIN": sympy.Integer(3) if graph_class == "CLASS_CUBIC" else (u_dmin + 1),
+        "D_MIN": (
+            sympy.Integer(3)
+            if graph_class == "CLASS_CUBIC"
+            else (sympy.Integer(1) if graph_class == "CLASS_TREE" else (u_dmin + 1))
+        ),
         "D_AVG": sympy.Integer(3) if graph_class == "CLASS_CUBIC" else (u_davg + 1),
         "D_MAX": sympy.Integer(3) if graph_class == "CLASS_CUBIC" else (u_dmax + 2),
         "LAM_1": sympy.Integer(3) if graph_class == "CLASS_CUBIC" else (u_lam1 + 1),
         "MU_2": u_mu2,
         "MU_N": u_mun,
-        "ENERGY": u_energy,
+        "ENERGY": u_energy + 2,
         "SPEC_GAP": u_sgap,
         "DIAM": u_diam + 1,
         "RAD": u_rad + 1,
@@ -404,6 +408,18 @@ class ProofEnv:
             if cls in {"CLASS_BIP", "CLASS_TREE", "CLASS_TRIFREE"} and self._can_substitute_upper("OMEGA"):
                 new_g = g.subs(self._sym("OMEGA"), sympy.Integer(2))
                 return True, new_g, False, "Applied triangle-free clique bound (omega = 2)"
+            if self._can_substitute_upper("MU_N"):
+                new_g = g.subs(self._sym("MU_N"), 2 * self._sym("D_MAX"))
+                return True, new_g, False, "Applied Anderson-Morley Laplacian bound (mu_n <= 2*Delta)"
+            if self._can_substitute_upper("LAM_2"):
+                new_g = g.subs(self._sym("LAM_2"), self._sym("LAM_1"))
+                return True, new_g, False, "Applied spectral ordering (lambda_2 <= lambda_1)"
+            if self._can_substitute_upper("HARMONIC"):
+                new_g = g.subs(self._sym("HARMONIC"), self._sym("RANDIC"))
+                return True, new_g, False, "Applied AM-GM edge bound (H(G) <= R(G))"
+            if cls in {"CLASS_TREE", "CLASS_BIP", "CLASS_TRIFREE"} and self._can_substitute_upper("MU_2"):
+                new_g = g.subs(self._sym("MU_2"), self._sym("D_MIN"))
+                return True, new_g, False, "Applied Fiedler algebraic connectivity bound (mu_2 <= delta)"
             return False, g, False, "No transitive UB applicable"
 
         if tactic_token == "TAC_TRANSITIVE_LB":
@@ -422,6 +438,9 @@ class ProofEnv:
             if self._can_substitute_lower("DOM"):
                 new_g = g.subs(self._sym("DOM"), self._sym("N") / (self._sym("D_MAX") + 1))
                 return True, new_g, False, "Applied degree domination lower bound (gamma >= n / (Delta + 1))"
+            if self._can_substitute_lower("WIENER"):
+                new_g = g.subs(self._sym("WIENER"), self._sym("M"))
+                return True, new_g, False, "Applied edge-distance Wiener lower bound (W(G) >= m)"
             return False, g, False, "No transitive LB applicable"
 
         if tactic_token == "TAC_CLOSE_DOMAIN":

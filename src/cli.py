@@ -131,7 +131,12 @@ def main(argv: list[str] | None = None) -> int:
     p_disc = sub.add_parser("discover", help="Run idle/overnight autonomous conjecture discovery loop.")
     p_disc.add_argument("--minutes", type=float, default=30.0)
     p_disc.add_argument("--max-candidates", type=int, default=0)
-    p_disc.add_argument("--mode", type=str, default="mixed", choices=["clean", "frontier", "mixed", "raw"])
+    p_disc.add_argument(
+        "--mode",
+        type=str,
+        default="research",
+        choices=["research", "clean", "frontier", "mixed", "raw"],
+    )
     p_disc.add_argument("--cooldown-ms", type=int, default=15)
     p_disc.add_argument(
         "--classes",
