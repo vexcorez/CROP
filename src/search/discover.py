@@ -306,6 +306,9 @@ class _DalmatianProposer:
         for cls in graph_classes:
             if check_predicate(g, cls):
                 self._class_indices.setdefault(cls, []).append(idx)
+                stale_keys = [k for k in self._accepted_bounds if k[0] == cls]
+                for k in stale_keys:
+                    del self._accepted_bounds[k]
 
     @staticmethod
     def _class_degen(graph_class: str) -> set[str]:
@@ -316,8 +319,9 @@ class _DalmatianProposer:
         return set()
 
     def _is_dominated(self, graph_class: str, target_tok: str, rhs_vals: np.ndarray) -> bool:
+        n = len(rhs_vals)
         for prev in self._accepted_bounds.get((graph_class, target_tok), []):
-            if bool(np.all(prev <= rhs_vals + 1e-7)):
+            if len(prev) == n and bool(np.all(prev <= rhs_vals + 1e-7)):
                 return True
         return False
 

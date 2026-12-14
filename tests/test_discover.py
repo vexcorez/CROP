@@ -136,3 +136,25 @@ def test_research_mode_discovery_and_non_saturated_scores(tmp_path: Path) -> Non
     scores = [float(r["interestingness_score"]) for r in rows]
     assert all(1.0 <= sc <= 99.9 for sc in scores)
     assert len(set(scores)) >= 2
+
+
+def test_dalmatian_proposer_handles_dynamic_graph_growth() -> None:
+    """Verify _DalmatianProposer safely handles live battery growth without shape mismatch."""
+    import networkx as nx
+    import numpy as np
+
+    from src.dsl.tokenizer import ast_hash
+    from src.kernel.evaluator import build_screening_battery
+    from src.search.discover import _DalmatianProposer
+
+    bat = build_screening_battery(seed=42, target_size=64)
+    proposer = _DalmatianProposer(bat, ("CLASS_CONN", "CLASS_CUBIC"))
+    rng = np.random.default_rng(123)
+    seen: set[str] = set()
+    first = proposer.propose(rng, "CLASS_CONN", seen)
+    assert first is not None
+    seen.add(ast_hash(first))
+
+    proposer.add_graph(nx.cycle_graph(7), ("CLASS_CONN", "CLASS_CUBIC"))
+    second = proposer.propose(rng, "CLASS_CONN", seen)
+    assert second is not None
