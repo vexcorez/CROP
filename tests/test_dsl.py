@@ -30,7 +30,7 @@ def test_targets_roundtrip_encode_decode() -> None:
     with TARGETS_PATH.open("r", encoding="utf-8") as f:
         targets = json.load(f)["conjectures"]
 
-    assert len(targets) == 10
+    assert len(targets) >= 50
     for entry in targets:
         spec = parse_relation_prefix(entry["prefix_tokens"], graph_class=entry["graph_class"])
         token_ids = encode_conjecture(spec, mode="CONJECTURE")

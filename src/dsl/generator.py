@@ -205,3 +205,86 @@ def sample_random_inequality(
         return spec
 
     raise RuntimeError("Failed to sample a valid random inequality after 200 attempts")
+
+
+def ast_complexity(spec: ConjectureSpec) -> int:
+    """Return total AST node count (LHS + RHS) as a structural complexity measure."""
+    return len(_collect_tokens(spec.lhs)) + len(_collect_tokens(spec.rhs))
+
+
+def _nested_op_depth(node: ExprNode, target_ops: set[str], current: int = 0) -> int:
+    nxt = current + (1 if node.token in target_ops else 0)
+    if not node.children:
+        return nxt
+    return max(_nested_op_depth(c, target_ops, nxt) for c in node.children)
+
+
+def is_clean_conjecture(spec: ConjectureSpec, *, max_complexity: int = 13) -> bool:
+    """Reject bloated nested log/abs/min/max expressions and trivial self-comparisons."""
+    if ast_complexity(spec) > max_complexity:
+        return False
+    for side in (spec.lhs, spec.rhs):
+        if _nested_op_depth(side, {"LOG"}) > 1:
+            return False
+        if _nested_op_depth(side, {"ABS"}) > 1:
+            return False
+        if _nested_op_depth(side, {"MIN", "MAX"}) > 1:
+            return False
+    return spec.lhs != spec.rhs
+
+
+def sample_clean_inequality(
+    rng: np.random.Generator,
+    *,
+    tier: str = "clean",
+    allow_tier2: bool = False,
+    graph_class: str = "CLASS_CONN",
+) -> ConjectureSpec:
+    """Sample either a shallow theorem-grade ('clean') or richer ('frontier') conjecture."""
+    vocab = load_vocab()
+    tokens_meta = vocab["tokens"]
+    invariants = [
+        t
+        for t, m in tokens_meta.items()
+        if m["category"] == "inv_tier1" or (allow_tier2 and m["category"] == "inv_tier2")
+    ]
+    constants = [t for t in ("C_1", "C_2", "C_3", "C_4", "C_HALF", "C_THREEHALVES") if t in tokens_meta]
+    if tier == "clean":
+        unary_ops = ["SQRT", "POW2"]
+        binary_ops = ["ADD", "SUB", "MUL", "DIV"]
+        max_depth = int(rng.choice([1, 2], p=[0.45, 0.55]))
+        max_comp = 9
+    else:
+        unary_ops = ["SQRT", "POW2"]
+        binary_ops = ["ADD", "SUB", "MUL", "DIV", "MIN", "MAX"]
+        max_depth = int(rng.choice([2, 3], p=[0.6, 0.4]))
+        max_comp = 13
+
+    for _ in range(250):
+        rel = "LEQ" if rng.random() < 0.8 else "LT"
+        lhs = _sample_expr(
+            rng, 0, max_depth, invariants, constants, unary_ops, binary_ops, tokens_meta, require_invariant=True
+        )
+        rhs = (
+            _sample_expr(
+                rng, 0, max_depth, invariants, constants, unary_ops, binary_ops, tokens_meta, require_invariant=True
+            )
+            if rng.random() < 0.85
+            else ExprNode(token=str(rng.choice(constants)))
+        )
+        if not _has_invariant(lhs, tokens_meta):
+            continue
+        lhs_canon = canonicalize(lhs)
+        rhs_canon = canonicalize(rhs)
+        if lhs_canon == rhs_canon:
+            continue
+        spec = ConjectureSpec(graph_class=graph_class, relation=rel, lhs=lhs_canon, rhs=rhs_canon)
+        if not is_clean_conjecture(spec, max_complexity=max_comp):
+            continue
+        try:
+            encode_conjecture(spec, mode="CONJECTURE")
+        except DSLParseError:
+            continue
+        return spec
+
+    return sample_random_inequality(rng, max_depth=2, allow_tier2=allow_tier2, graph_class=graph_class)
