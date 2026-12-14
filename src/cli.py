@@ -29,6 +29,7 @@ from src.narrator.model import NarratorConfig, NarratorTransformer
 from src.narrator.translator import NarratorBrain
 from src.narrator.vocab import NarratorTokenizer
 from src.search.ce_refuter import CERefuter
+from src.search.discover import run_discovery_loop
 from src.search.mcts_prover import MCTSProver
 from src.train.unified_trainer import run_unified_training
 from src.utils.telemetry import strip_compiled_prefix
@@ -126,6 +127,23 @@ def main(argv: list[str] | None = None) -> int:
     p_ui.add_argument("--host", type=str, default="127.0.0.1")
     p_ui.add_argument("--port", type=int, default=8765)
     p_ui.add_argument("--no-browser", action="store_true")
+
+    p_disc = sub.add_parser("discover", help="Run idle/overnight autonomous conjecture discovery loop.")
+    p_disc.add_argument("--minutes", type=float, default=30.0)
+    p_disc.add_argument("--max-candidates", type=int, default=0)
+    p_disc.add_argument(
+        "--classes",
+        nargs="+",
+        default=["CLASS_CONN", "CLASS_TREE", "CLASS_BIP", "CLASS_CUBIC", "CLASS_PLANAR", "CLASS_TRIFREE"],
+    )
+    p_disc.add_argument("--discoveries-dir", type=str, default="data/discoveries")
+    p_disc.add_argument("--weights", type=str, default="checkpoints/latest.pt")
+    p_disc.add_argument("--model-config", type=str, default="configs/model_20m.yaml")
+    p_disc.add_argument("--simulations", type=int, default=48)
+    p_disc.add_argument("--ce-generations", type=int, default=6)
+    p_disc.add_argument("--allow-tier2", action="store_true")
+    p_disc.add_argument("--seed", type=int, default=42)
+    p_disc.add_argument("--json", action="store_true")
 
     args = parser.parse_args(argv)
 
@@ -280,6 +298,23 @@ def main(argv: list[str] | None = None) -> int:
         from app.server import start_server
 
         start_server(host=args.host, port=args.port, open_browser=not args.no_browser)
+        return 0
+
+    if args.command == "discover":
+        summary = run_discovery_loop(
+            minutes=args.minutes,
+            max_candidates=args.max_candidates,
+            graph_classes=tuple(args.classes),
+            discoveries_dir=args.discoveries_dir,
+            weights_path=args.weights,
+            model_config_path=args.model_config,
+            simulations=args.simulations,
+            ce_generations=args.ce_generations,
+            allow_tier2=args.allow_tier2,
+            seed=args.seed,
+            verbose=not args.json,
+        )
+        print(json.dumps(summary, indent=2))
         return 0
 
     return 1

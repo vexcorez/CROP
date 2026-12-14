@@ -18,7 +18,11 @@ from src.dsl.generator import sample_random_inequality
 from src.dsl.tokenizer import ast_hash, to_latex, to_prefix_tokens
 from src.kernel.evaluator import build_screening_battery, evaluate_batch
 from src.kernel.general_math import can_handle_general_math, solve_general_math
-from src.narrator.translator import NarratorBrain, deterministic_english_to_spec
+from src.narrator.translator import (
+    NarratorBrain,
+    _is_rewrite_faithful,
+    deterministic_english_to_spec,
+)
 
 _CONVERSATIONAL_HEAD_RE = re.compile(
     r"^(?:"
@@ -177,6 +181,18 @@ class ControllerRouter:
             if conf >= 0.65 and pred in {"CHAT", "CONCEPT"}:
                 return pred, "neural", raw, tone
 
+        norm_fn = getattr(self.chat_brain, "normalize_math_question", None)
+        if callable(norm_fn) and re.search(
+            r"(?:<=|>=|<|>|=|\beigenvalue|\bdegree|\bgraph|\bintegral|\bderivative|\bplot|\bsolve|\bmatrix|\bsqrt|\bexceed)",
+            low,
+        ):
+            rewritten = norm_fn(raw)
+            if isinstance(rewritten, str) and _is_rewrite_faithful(raw, rewritten):
+                if can_handle_general_math(rewritten):
+                    return "GENERAL_MATH", "llm_normalized_guard", rewritten, tone
+                if self._looks_like_graph_claim(rewritten):
+                    return "GRAPH_MATH", "llm_normalized_guard", rewritten, tone
+
         # Fall back to Narrator/Graph parser (returns clean DSLParseError if invalid math)
         return "GRAPH_MATH", "deterministic_guard", raw, tone
 
@@ -299,7 +315,18 @@ class ControllerRouter:
             if hint not in clean_q.lower():
                 clean_q = f"For {hint} graphs, {clean_q}"
 
-        nar = NarratorBrain(model=use_nar, tokenizer=self.narrator_brain.tokenizer, device=self.narrator_brain.device)
+        norm_fn = (
+            getattr(self.chat_brain, "normalize_math_question", None)
+            if model_choice != "kernel-only"
+            else None
+        )
+        nar = NarratorBrain(
+            model=use_nar,
+            tokenizer=self.narrator_brain.tokenizer,
+            device=self.narrator_brain.device,
+            discoveries_dir=self.repo_root / "data" / "discoveries",
+            normalizer_fn=norm_fn if callable(norm_fn) else None,
+        )
         res = nar.solve_english_question(
             clean_q,
             math_model=use_math,

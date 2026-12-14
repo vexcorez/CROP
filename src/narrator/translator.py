@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from fractions import Fraction
+from pathlib import Path
 from typing import Any
 
 import networkx as nx
@@ -27,6 +28,7 @@ from src.kernel.evaluator import (
     build_screening_battery,
     evaluate_batch,
 )
+from src.kernel.lemma_bank import LemmaBank
 from src.kernel.tactics import ProofEnv
 from src.narrator.model import NarratorTransformer
 from src.narrator.vocab import NarratorTokenizer
@@ -56,13 +58,19 @@ _INV_SYNONYMS: tuple[tuple[str, str], ...] = (
     ("laplacian spectral radius", "MU_N"),
     ("smallest eigenvalue", "LAM_N"),
     ("largest eigenvalue", "LAM_1"),
+    ("biggest eigenvalue", "LAM_1"),
+    ("highest eigenvalue", "LAM_1"),
+    ("top eigenvalue", "LAM_1"),
     ("spectral radius", "LAM_1"),
     ("spectral gap", "SPEC_GAP"),
     ("maximum degree", "D_MAX"),
     ("max degree", "D_MAX"),
+    ("max deg", "D_MAX"),
     ("minimum degree", "D_MIN"),
     ("min degree", "D_MIN"),
+    ("min deg", "D_MIN"),
     ("average degree", "D_AVG"),
+    ("avg degree", "D_AVG"),
     ("mean degree", "D_AVG"),
     ("first zagreb index", "ZAGREB_1"),
     ("zagreb index", "ZAGREB_1"),
@@ -120,6 +128,12 @@ _RELATION_PATTERNS: tuple[tuple[str, str, bool], ...] = (
     (r"\bless than or equal to\b", "LEQ", False),
     (r"\bgreater than or equal to\b", "LEQ", True),
     (r"\bno more than\b", "LEQ", False),
+    (r"\bnever exceeds?\b", "LEQ", False),
+    (r"\bcannot exceed\b", "LEQ", False),
+    (r"\bnever greater than\b", "LEQ", False),
+    (r"\bcapped by\b", "LEQ", False),
+    (r"\bnever less than\b", "LEQ", True),
+    (r"\bnever smaller than\b", "LEQ", True),
     (r"\bbounded above by\b", "LEQ", False),
     (r"\bbounded below by\b", "LEQ", True),
     (r"\bat most\b", "LEQ", False),
@@ -219,6 +233,7 @@ def _normalize_math_phrase(raw: str) -> str:
     s = re.sub(r"[?!]", " ", s)
     s = re.sub(r"\.(?!\d)", " ", s)
     s = re.sub(r"(?<!\d)\.(\d+)", r"0.\1", s)
+    s = re.sub(r"\b(\d+(?:\.\d+)?)\s*x\s+", r"\1 * ", s)
     s = re.sub(
         r"\b(?:(?:for|in)\s+(?:any|every|all)|for|on)\s+"
         r"(?:(?:connected|simple|finite|undirected|cubic|3-regular|regular|bipartite|"
@@ -515,6 +530,24 @@ def deterministic_english_to_spec(text: str) -> ConjectureSpec:
     return spec
 
 
+def _is_rewrite_faithful(original: str, rewritten: str) -> bool:
+    """Verify an LLM English rewrite preserves every explicit numeric literal and graph class."""
+    if not rewritten or len(rewritten.strip()) < 4:
+        return False
+    orig_cls = _detect_graph_class(original)
+    if orig_cls != "CLASS_CONN" and _detect_graph_class(rewritten) != orig_cls:
+        return False
+    orig_nums = re.findall(r"(?<![A-Za-z_])\d+(?:\.\d+)?", original)
+    for num_str in orig_nums:
+        if re.search(r"(?<![A-Za-z_0-9.])" + re.escape(num_str) + r"(?![A-Za-z_0-9.])", rewritten):
+            continue
+        frac_str = str(Fraction(num_str))
+        if "/" in frac_str and frac_str in rewritten:
+            continue
+        return False
+    return True
+
+
 class NarratorBrain:
     """Middleman combining neural translation (with strict DSL gate) and plain-English explanations."""
 
@@ -523,10 +556,21 @@ class NarratorBrain:
         model: NarratorTransformer | None = None,
         tokenizer: NarratorTokenizer | None = None,
         device: str | torch.device = "cpu",
+        discoveries_dir: str | Path | None = None,
+        normalizer_fn: Callable[[str], str | None] | None = None,
     ) -> None:
         self.model = model
         self.tokenizer = tokenizer if tokenizer is not None else NarratorTokenizer()
         self.device = torch.device(device)
+        self.normalizer_fn = normalizer_fn
+        self.lemma_bank = LemmaBank()
+        disc_root = (
+            Path(discoveries_dir)
+            if discoveries_dir is not None
+            else (Path(__file__).resolve().parents[2] / "data" / "discoveries")
+        )
+        if disc_root.is_dir():
+            self.lemma_bank.load_discoveries_dir(disc_root)
 
     @staticmethod
     def _is_neural_aligned(text: str, neural_spec: ConjectureSpec) -> bool:
@@ -587,6 +631,15 @@ class NarratorBrain:
         if neural_spec is not None and self._is_neural_aligned(text, neural_spec):
             return neural_spec, "neural"
 
+        if self.normalizer_fn is not None:
+            rewritten = self.normalizer_fn(text)
+            if rewritten and _is_rewrite_faithful(text, rewritten):
+                try:
+                    norm_spec = deterministic_english_to_spec(rewritten)
+                    return norm_spec, "llm_normalized_verified"
+                except DSLParseError:
+                    pass
+
         if det_err is not None:
             raise det_err
         raise DSLParseError(f"Could not faithfully translate question into DSL: {text!r}")
@@ -623,8 +676,11 @@ class NarratorBrain:
             }
         ]
         for i, tac in enumerate(proof_res.tactics, start=1):
-            desc = _HUMAN_TACTIC_NAME.get(tac, tac)
             res = env.step(tac)
+            if tac in {"TAC_TRANSITIVE_UB", "TAC_TRANSITIVE_LB", "TAC_EDGE_COMPLETE"} and res.message:
+                desc = res.message
+            else:
+                desc = _HUMAN_TACTIC_NAME.get(tac, tac)
             steps.append(
                 {
                     "step": i,
@@ -645,8 +701,11 @@ class NarratorBrain:
             f"Starting from the non-negative gap ${sympy.latex(env.goal)} \\ge 0$:",
         ]
         for i, tac in enumerate(proof_res.tactics, start=1):
-            desc = _HUMAN_TACTIC_NAME.get(tac, tac)
             res = env.step(tac)
+            if tac in {"TAC_TRANSITIVE_UB", "TAC_TRANSITIVE_LB", "TAC_EDGE_COMPLETE"} and res.message:
+                desc = res.message
+            else:
+                desc = _HUMAN_TACTIC_NAME.get(tac, tac)
             lines.append(f"• Step {i} — {desc}: remaining gap ${sympy.latex(res.goal)} \\ge 0$")
         lines.append("Every step passed exact symbolic checks. QED.")
         return "\n".join(lines)
@@ -773,7 +832,7 @@ class NarratorBrain:
         if spec.relation in {"LEQ", "LT"}:
             if on_progress is not None:
                 on_progress({"stage": "proving", "message": f"Running MCTS proof search ({simulations} sims)..."})
-            prover = MCTSProver(model=math_model, device=self.device, seed=seed)
+            prover = MCTSProver(model=math_model, device=self.device, seed=seed, lemma_bank=self.lemma_bank)
             proof_res = prover.prove(spec, simulations=simulations)
             if proof_res.proved:
                 return {

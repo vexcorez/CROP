@@ -83,7 +83,11 @@ def _build_domain_substitutions(
             else u_tri
         ),
         "ALPHA": u_alpha + 1,
-        "OMEGA": u_omega + 2,
+        "OMEGA": (
+            sympy.Integer(2)
+            if graph_class in {"CLASS_TREE", "CLASS_BIP", "CLASS_TRIFREE"}
+            else (u_omega + 2)
+        ),
         "CHI": (
             sympy.Integer(2)
             if graph_class in {"CLASS_TREE", "CLASS_BIP"}
@@ -275,8 +279,11 @@ class ProofEnv:
 
         if tactic_token == "TAC_EDGE_COMPLETE":
             if not self._can_substitute_upper("M"):
-                return False, g, False, "Monotonicity check failed for 2m <= n(n-1)"
+                return False, g, False, "Monotonicity check failed for simple edge cap"
             n = self._sym("N")
+            if cls == "CLASS_PLANAR":
+                new_g = g.subs(self._sym("M"), 3 * n - 6)
+                return True, new_g, False, "Applied Euler's planar edge bound (m <= 3n - 6)"
             new_g = g.subs(self._sym("M"), n * (n - 1) / 2)
             return True, new_g, False, "Applied simple graph edge upper bound"
 
@@ -366,13 +373,46 @@ class ProofEnv:
         if tactic_token == "TAC_TRANSITIVE_UB":
             if cls in {"CLASS_REG", "CLASS_CUBIC"} and "LAM_1" in self.symbols and self.symbols["LAM_1"] in g.free_symbols:
                 new_g = g.subs(self._sym("LAM_1"), self._sym("D_AVG"))
-                return True, new_g, False, "Applied regular graph spectral equality"
+                return True, new_g, False, "Applied regular graph spectral equality (lambda_1 = d_avg)"
+            if cls in {"CLASS_REG", "CLASS_CUBIC"} and self._can_substitute_upper("ALPHA"):
+                new_g = g.subs(self._sym("ALPHA"), self._sym("N") / 2)
+                return True, new_g, False, "Applied regular graph independence bound (alpha <= n / 2)"
+            if cls == "CLASS_CUBIC" and self._can_substitute_upper("CHI"):
+                new_g = g.subs(self._sym("CHI"), sympy.Integer(4))
+                return True, new_g, False, "Applied cubic chromatic bound (chi <= 4)"
+            if cls == "CLASS_PLANAR" and self._can_substitute_upper("M"):
+                new_g = g.subs(self._sym("M"), 3 * self._sym("N") - 6)
+                return True, new_g, False, "Applied Euler's planar edge bound (m <= 3n - 6)"
+            if cls == "CLASS_PLANAR" and self._can_substitute_upper("CHI"):
+                new_g = g.subs(self._sym("CHI"), sympy.Integer(4))
+                return True, new_g, False, "Applied Four-Color Theorem (chi <= 4)"
+            if cls == "CLASS_PLANAR" and self._can_substitute_upper("D_MIN"):
+                new_g = g.subs(self._sym("D_MIN"), sympy.Integer(5))
+                return True, new_g, False, "Applied Euler's planar min-degree bound (delta <= 5)"
+            if cls in {"CLASS_BIP", "CLASS_TREE"} and self._can_substitute_upper("CHI"):
+                new_g = g.subs(self._sym("CHI"), sympy.Integer(2))
+                return True, new_g, False, "Applied bipartite 2-colorability (chi = 2)"
+            if cls in {"CLASS_BIP", "CLASS_TREE", "CLASS_TRIFREE"} and self._can_substitute_upper("OMEGA"):
+                new_g = g.subs(self._sym("OMEGA"), sympy.Integer(2))
+                return True, new_g, False, "Applied triangle-free clique bound (omega = 2)"
             return False, g, False, "No transitive UB applicable"
 
         if tactic_token == "TAC_TRANSITIVE_LB":
             if cls == "CLASS_TREE" and "M" in self.symbols and self.symbols["M"] in g.free_symbols:
                 new_g = g.subs(self._sym("M"), self._sym("N") - 1)
-                return True, new_g, False, "Applied tree edge identity m = n - 1"
+                return True, new_g, False, "Applied tree edge identity (m = n - 1)"
+            if cls == "CLASS_CUBIC" and "M" in self.symbols and self.symbols["M"] in g.free_symbols:
+                new_g = g.subs(self._sym("M"), sympy.Rational(3, 2) * self._sym("N"))
+                return True, new_g, False, "Applied cubic edge identity (2m = 3n)"
+            if cls == "CLASS_CUBIC" and self._can_substitute_lower("DOM"):
+                new_g = g.subs(self._sym("DOM"), self._sym("N") / 4)
+                return True, new_g, False, "Applied cubic domination bound (gamma >= n / 4)"
+            if cls in {"CLASS_BIP", "CLASS_TREE"} and self._can_substitute_lower("ALPHA"):
+                new_g = g.subs(self._sym("ALPHA"), self._sym("N") / 2)
+                return True, new_g, False, "Applied bipartite independence bound (alpha >= n / 2)"
+            if self._can_substitute_lower("DOM"):
+                new_g = g.subs(self._sym("DOM"), self._sym("N") / (self._sym("D_MAX") + 1))
+                return True, new_g, False, "Applied degree domination lower bound (gamma >= n / (Delta + 1))"
             return False, g, False, "No transitive LB applicable"
 
         if tactic_token == "TAC_CLOSE_DOMAIN":

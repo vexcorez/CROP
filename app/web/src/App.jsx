@@ -64,6 +64,27 @@ function KatexBlock({ tex }) {
   return <div className="katex-render" dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
+function buildLatexDocument(msg) {
+  const verdict = (msg.status || 'result').toUpperCase();
+  const formula = msg.latex ? `\\[\n${msg.latex}\n\\]\n` : '';
+  const body = (msg.explanation || '').replace(/\*\*/g, '');
+  const meta = [];
+  if (msg.graph6) meta.push(`Canonical graph6 witness: \\texttt{${msg.graph6}}`);
+  if (msg.margin_50dp) meta.push(`Verified 50-digit violation margin: \\texttt{${msg.margin_50dp}}`);
+  return [
+    '\\documentclass[11pt]{article}',
+    '\\usepackage{amsmath,amssymb}',
+    '\\begin{document}',
+    `\\section*{CROP Verified Result (${verdict})}`,
+    formula,
+    body,
+    meta.length ? `\n\\paragraph{Verification Details}\n${meta.join(' \\\\ ')}` : '',
+    '\\end{document}'
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+}
+
 function StatusBadge({ status }) {
   if (!status || status === 'chat' || status === 'concept') return null;
   const map = {
@@ -101,6 +122,31 @@ export default function App() {
   const [setupMsg, setSetupMsg] = useState('');
   const [setupErr, setSetupErr] = useState('');
   const [discFilter, setDiscFilter] = useState('all');
+  const [copiedId, setCopiedId] = useState(null);
+
+  const copyLatexFor = async msg => {
+    const tex = buildLatexDocument(msg);
+    try {
+      await navigator.clipboard.writeText(tex);
+      setCopiedId(msg.id);
+      setTimeout(() => setCopiedId(prev => (prev === msg.id ? null : prev)), 1600);
+    } catch {
+      // clipboard blocked fallback ignored
+    }
+  };
+
+  const downloadLatexFor = msg => {
+    const tex = buildLatexDocument(msg);
+    const blob = new Blob([tex], { type: 'application/x-tex;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `crop_${msg.status || 'result'}.tex`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
 
   const abortRef = useRef(null);
   const bottomRef = useRef(null);
@@ -518,6 +564,7 @@ export default function App() {
                               events={msg.searchTrace || []}
                               active={Boolean(msg.loading)}
                               compact={!msg.loading}
+                              finalMargin={msg.status === 'disproved' ? msg.margin_50dp : undefined}
                             />
                           )}
 
@@ -551,33 +598,60 @@ export default function App() {
                                 </div>
                               )}
 
-                              {(msg.graph6 || (msg.prefix_tokens && msg.prefix_tokens.length > 0) || msg.margin_50dp) && (
-                                <details className="tech-details">
-                                  <summary>Verification details</summary>
-                                  <div className="tech-details__body">
-                                    {msg.graph_class && (
-                                      <div>
-                                        <span className="muted">Domain:</span> {HUMAN_CLASS[msg.graph_class] || msg.graph_class}
+                              {(msg.graph6 ||
+                                (msg.prefix_tokens && msg.prefix_tokens.length > 0) ||
+                                msg.margin_50dp ||
+                                (msg.latex && ['proved', 'disproved', 'solved', 'unbroken'].includes(msg.status))) && (
+                                <div className="msg-actions-row">
+                                  {(msg.graph6 || (msg.prefix_tokens && msg.prefix_tokens.length > 0) || msg.margin_50dp) && (
+                                    <details className="tech-details">
+                                      <summary>Verification details</summary>
+                                      <div className="tech-details__body">
+                                        {msg.graph_class && (
+                                          <div>
+                                            <span className="muted">Domain:</span>{' '}
+                                            {HUMAN_CLASS[msg.graph_class] || msg.graph_class}
+                                          </div>
+                                        )}
+                                        {msg.graph6 && (
+                                          <div>
+                                            <span className="muted">Graph encoding:</span> <code>{msg.graph6}</code>
+                                          </div>
+                                        )}
+                                        {msg.margin_50dp && (
+                                          <div>
+                                            <span className="muted">50-digit margin:</span>{' '}
+                                            <code>{msg.margin_50dp}</code>
+                                          </div>
+                                        )}
+                                        {msg.prefix_tokens && msg.prefix_tokens.length > 0 && (
+                                          <div>
+                                            <span className="muted">Formal expression:</span>{' '}
+                                            <code>{msg.prefix_tokens.join(' ')}</code>
+                                          </div>
+                                        )}
                                       </div>
-                                    )}
-                                    {msg.graph6 && (
-                                      <div>
-                                        <span className="muted">Graph encoding:</span> <code>{msg.graph6}</code>
-                                      </div>
-                                    )}
-                                    {msg.margin_50dp && (
-                                      <div>
-                                        <span className="muted">50-digit margin:</span> <code>{msg.margin_50dp}</code>
-                                      </div>
-                                    )}
-                                    {msg.prefix_tokens && msg.prefix_tokens.length > 0 && (
-                                      <div>
-                                        <span className="muted">Formal expression:</span>{' '}
-                                        <code>{msg.prefix_tokens.join(' ')}</code>
-                                      </div>
-                                    )}
-                                  </div>
-                                </details>
+                                    </details>
+                                  )}
+                                  {msg.latex && ['proved', 'disproved', 'solved', 'unbroken'].includes(msg.status) && (
+                                    <div className="latex-export-group">
+                                      <button
+                                        type="button"
+                                        className="ghost-action-btn"
+                                        onClick={() => copyLatexFor(msg)}
+                                      >
+                                        {copiedId === msg.id ? 'Copied LaTeX' : 'Copy LaTeX'}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="ghost-action-btn"
+                                        onClick={() => downloadLatexFor(msg)}
+                                      >
+                                        Download .tex
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
                               )}
                             </div>
                           )}

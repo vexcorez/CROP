@@ -151,3 +151,14 @@ def test_plotting_and_inline_widgets() -> None:
     ineq = solve_general_math("For all real x, is x^2 >= x?")
     assert ineq["widgets"][0]["type"] == "function_plot"
     assert len(ineq["widgets"][0]["markers"]) == 1
+
+    contour = solve_general_math("plot x^2 + y^2 from -2 to 2")
+    assert contour["domain"] == "plotting"
+    assert contour["widgets"][0]["type"] == "contour_plot"
+    assert len(contour["widgets"][0]["grid"]) == 34
+
+    region = solve_general_math("plot y >= x^2 from -3 to 3")
+    assert region["domain"] == "plotting"
+    assert region["widgets"][0]["type"] == "region_plot"
+    assert len(region["widgets"][0]["mask"]) == 42
+    assert len(region["widgets"][0]["boundary_segments"]) >= 1

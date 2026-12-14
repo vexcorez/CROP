@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import './SearchVisualizer.css';
 
-export default function SearchVisualizer({ events = [], active = false, compact = false }) {
+export default function SearchVisualizer({ events = [], active = false, compact = false, finalMargin = null }) {
   const ceEvents = useMemo(() => events.filter(e => e.stage === 'ce_rl'), [events]);
   const latest = ceEvents[ceEvents.length - 1] || null;
   const lastStage = events[events.length - 1] || null;
@@ -38,20 +38,24 @@ export default function SearchVisualizer({ events = [], active = false, compact 
 
   if (!events || events.length === 0) return null;
 
+  const hasFinalMargin = !active && finalMargin !== null && finalMargin !== undefined && finalMargin !== '';
+  const shownMargin = hasFinalMargin ? Number(finalMargin) : Number(latest?.best_margin ?? 0);
+  const marginLabel = Number.isFinite(shownMargin)
+    ? `${shownMargin > 0 ? '+' : ''}${shownMargin.toFixed(4)}`
+    : String(finalMargin || '0');
+
   const headline = latest
-    ? `CE-RL Order n=${latest.order} · Gen ${latest.generation}/${latest.max_generations} · Best Margin ${Number(latest.best_margin).toFixed(4)}`
+    ? `${latest.order} vertices · Step ${latest.generation}/${latest.max_generations} · Gap ${marginLabel}`
     : lastStage?.message ||
-      (lastStage?.stage === 'route'
-        ? `Routed via ${lastStage.route_source || 'controller'} → ${lastStage.route}`
-        : lastStage?.stage === 'translated'
-          ? `Parsed ${lastStage.graph_class} (${lastStage.translator_source})`
-          : 'Evaluating mathematical kernel…');
+      (lastStage?.stage === 'translated'
+        ? 'Parsed mathematical claim'
+        : 'Running exact verification…');
 
   return (
     <div className={`sv-box ${compact ? 'sv-box--compact' : ''}`}>
       <div className="sv-header">
         <span className={`sv-dot ${active ? 'sv-dot--pulse' : ''}`} />
-        <span className="sv-title">{active ? 'Live Search Telemetry' : 'Search Telemetry'}</span>
+        <span className="sv-title">{active ? 'Live Search' : 'Search Trace'}</span>
         <span className="sv-headline">{headline}</span>
       </div>
 
@@ -59,7 +63,9 @@ export default function SearchVisualizer({ events = [], active = false, compact 
         <div className="sv-grid">
           {liveGraph && (
             <div className="sv-pane">
-              <div className="sv-pane__label">Best Candidate Graph (n={liveGraph.n}, m={liveGraph.edges.length})</div>
+              <div className="sv-pane__label">
+                Best candidate ({liveGraph.n} vertices, {liveGraph.edges.length} edges)
+              </div>
               <svg viewBox="0 0 128 120" className="sv-svg-graph">
                 {liveGraph.edges.map(([u, v], idx) => {
                   const a = liveGraph.coords[u];
@@ -76,7 +82,7 @@ export default function SearchVisualizer({ events = [], active = false, compact 
 
           {sparkline && (
             <div className="sv-pane">
-              <div className="sv-pane__label">Violation Margin (LHS − RHS, &gt;0 refutes)</div>
+              <div className="sv-pane__label">Gap progress (above dashed line refutes)</div>
               <svg viewBox={`0 0 ${sparkline.w} ${sparkline.h}`} className="sv-spark">
                 <line
                   x1="0"

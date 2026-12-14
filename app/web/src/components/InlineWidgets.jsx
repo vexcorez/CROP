@@ -410,12 +410,165 @@ function ConjectureListWidget({ widget, onAsk }) {
   );
 }
 
+function ContourPlotWidget({ widget }) {
+  const grid = widget.grid || [];
+  const rows = grid.length;
+  const cols = rows > 0 ? grid[0].length : 0;
+  const xRange = widget.x_range || [-5, 5];
+  const yRange = widget.y_range || [-5, 5];
+  const zMin = Number(widget.z_min ?? 0);
+  const zMax = Number(widget.z_max ?? 1);
+  const [hover, setHover] = useState(null);
+  if (!rows || !cols) return null;
+
+  const w = 540;
+  const h = 320;
+  const pad = { left: 46, right: 18, top: 18, bottom: 32 };
+  const iw = w - pad.left - pad.right;
+  const ih = h - pad.top - pad.bottom;
+  const cw = iw / cols;
+  const ch = ih / rows;
+  const zSpan = Math.max(1e-9, zMax - zMin);
+
+  const zeroX = xRange[0] <= 0 && 0 <= xRange[1] ? pad.left + ((0 - xRange[0]) / Math.max(1e-9, xRange[1] - xRange[0])) * iw : null;
+  const zeroY = yRange[0] <= 0 && 0 <= yRange[1] ? pad.top + (1 - (0 - yRange[0]) / Math.max(1e-9, yRange[1] - yRange[0])) * ih : null;
+
+  return (
+    <div className="iw-card">
+      <div className="iw-head">
+        <div className="iw-title">{widget.title || '2D Heatmap'}</div>
+        {hover ? (
+          <span className="iw-coord">
+            ({hover.x.toFixed(2)}, {hover.y.toFixed(2)}) → z = {hover.z.toFixed(3)}
+          </span>
+        ) : (
+          <span className="iw-coord">
+            {fmtTick(zMin)} .. {fmtTick(zMax)}
+          </span>
+        )}
+      </div>
+      <svg viewBox={`0 0 ${w} ${h}`} className="iw-svg" onMouseLeave={() => setHover(null)}>
+        {grid.map((rowArr, rIdx) => {
+          const wy = yRange[0] + ((rIdx + 0.5) / rows) * (yRange[1] - yRange[0]);
+          const py = pad.top + (rows - 1 - rIdx) * ch;
+          return rowArr.map((val, cIdx) => {
+            if (val === null || val === undefined) return null;
+            const wx = xRange[0] + ((cIdx + 0.5) / cols) * (xRange[1] - xRange[0]);
+            const t = Math.min(1, Math.max(0, (Number(val) - zMin) / zSpan));
+            const lum = Math.round(24 + t * 210);
+            return (
+              <rect
+                key={`${rIdx}-${cIdx}`}
+                x={pad.left + cIdx * cw}
+                y={py}
+                width={cw + 0.4}
+                height={ch + 0.4}
+                fill={`rgb(${lum}, ${lum + 1}, ${Math.min(255, lum + 4)})`}
+                onMouseEnter={() => setHover({ x: wx, y: wy, z: Number(val) })}
+              />
+            );
+          });
+        })}
+        {zeroX !== null && <line x1={zeroX} y1={pad.top} x2={zeroX} y2={h - pad.bottom} className="iw-axis" />}
+        {zeroY !== null && <line x1={pad.left} y1={zeroY} x2={w - pad.right} y2={zeroY} className="iw-axis" />}
+        <text x={pad.left} y={h - 10} className="iw-tick">{fmtTick(xRange[0])}</text>
+        <text x={w - pad.right} y={h - 10} textAnchor="end" className="iw-tick">{fmtTick(xRange[1])}</text>
+        <text x={pad.left - 8} y={pad.top + 8} textAnchor="end" className="iw-tick">{fmtTick(yRange[1])}</text>
+        <text x={pad.left - 8} y={h - pad.bottom} textAnchor="end" className="iw-tick">{fmtTick(yRange[0])}</text>
+        <rect x={pad.left} y={pad.top} width={iw} height={ih} className="iw-frame" />
+      </svg>
+    </div>
+  );
+}
+
+function RegionPlotWidget({ widget }) {
+  const mask = widget.mask || [];
+  const rows = mask.length;
+  const cols = rows > 0 ? mask[0].length : 0;
+  const xRange = widget.x_range || [-5, 5];
+  const yRange = widget.y_range || [-5, 5];
+  const [hover, setHover] = useState(null);
+  if (!rows || !cols) return null;
+
+  const w = 540;
+  const h = 320;
+  const pad = { left: 46, right: 18, top: 18, bottom: 32 };
+  const iw = w - pad.left - pad.right;
+  const ih = h - pad.top - pad.bottom;
+  const cw = iw / cols;
+  const ch = ih / rows;
+  const toPxX = x => pad.left + ((x - xRange[0]) / Math.max(1e-9, xRange[1] - xRange[0])) * iw;
+  const toPxY = y => pad.top + (1 - (y - yRange[0]) / Math.max(1e-9, yRange[1] - yRange[0])) * ih;
+  const zeroX = xRange[0] <= 0 && 0 <= xRange[1] ? toPxX(0) : null;
+  const zeroY = yRange[0] <= 0 && 0 <= yRange[1] ? toPxY(0) : null;
+  const clipId = `reg-clip-${cols}-${rows}`;
+
+  return (
+    <div className="iw-card">
+      <div className="iw-head">
+        <div className="iw-title">{widget.title || 'Solution Region'}</div>
+        {hover && (
+          <span className="iw-coord">
+            ({hover.x.toFixed(2)}, {hover.y.toFixed(2)}) · {hover.inside ? 'Inside region' : 'Outside'}
+          </span>
+        )}
+      </div>
+      <svg viewBox={`0 0 ${w} ${h}`} className="iw-svg" onMouseLeave={() => setHover(null)}>
+        <defs>
+          <clipPath id={clipId}>
+            <rect x={pad.left} y={pad.top} width={iw} height={ih} />
+          </clipPath>
+        </defs>
+        <g clipPath={`url(#${clipId})`}>
+          {mask.map((rowArr, rIdx) => {
+            const wy = yRange[0] + ((rIdx + 0.5) / rows) * (yRange[1] - yRange[0]);
+            const py = pad.top + (rows - 1 - rIdx) * ch;
+            return rowArr.map((bit, cIdx) => {
+              const wx = xRange[0] + ((cIdx + 0.5) / cols) * (xRange[1] - xRange[0]);
+              return (
+                <rect
+                  key={`${rIdx}-${cIdx}`}
+                  x={pad.left + cIdx * cw}
+                  y={py}
+                  width={cw + 0.4}
+                  height={ch + 0.4}
+                  fill={bit ? 'rgba(229, 231, 235, 0.24)' : 'transparent'}
+                  onMouseEnter={() => setHover({ x: wx, y: wy, inside: Boolean(bit) })}
+                />
+              );
+            });
+          })}
+          {(widget.boundary_segments || []).map((seg, idx) => (
+            <path
+              key={idx}
+              d={seg.map(([px, py], i) => `${i === 0 ? 'M' : 'L'} ${toPxX(px).toFixed(1)} ${toPxY(py).toFixed(1)}`).join(' ')}
+              fill="none"
+              stroke="#f3f4f6"
+              strokeWidth={2}
+              strokeDasharray={widget.strict ? '6 4' : undefined}
+            />
+          ))}
+        </g>
+        {zeroX !== null && <line x1={zeroX} y1={pad.top} x2={zeroX} y2={h - pad.bottom} className="iw-axis" />}
+        {zeroY !== null && <line x1={pad.left} y1={zeroY} x2={w - pad.right} y2={zeroY} className="iw-axis" />}
+        <text x={pad.left} y={h - 10} className="iw-tick">{fmtTick(xRange[0])}</text>
+        <text x={w - pad.right} y={h - 10} textAnchor="end" className="iw-tick">{fmtTick(xRange[1])}</text>
+        <text x={pad.left - 8} y={pad.top + 8} textAnchor="end" className="iw-tick">{fmtTick(yRange[1])}</text>
+        <text x={pad.left - 8} y={h - pad.bottom} textAnchor="end" className="iw-tick">{fmtTick(yRange[0])}</text>
+        <rect x={pad.left} y={pad.top} width={iw} height={ih} className="iw-frame" />
+      </svg>
+    </div>
+  );
+}
+
 export default function InlineWidgets({ widgets, onAsk }) {
   if (!Array.isArray(widgets) || widgets.length === 0) return null;
   return (
     <div className="iw-stack">
       {widgets.map((w, idx) => {
         if (w.type === 'function_plot') return <FunctionPlotWidget key={idx} widget={w} />;
+        if (w.type === 'contour_plot') return <ContourPlotWidget key={idx} widget={w} />;
+        if (w.type === 'region_plot') return <RegionPlotWidget key={idx} widget={w} />;
         if (w.type === 'spectrum_chart') return <SpectrumChartWidget key={idx} widget={w} />;
         if (w.type === 'proof_steps') return <ProofStepsWidget key={idx} widget={w} />;
         if (w.type === 'network_graph') return <NetworkGraphWidget key={idx} widget={w} />;

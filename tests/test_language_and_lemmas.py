@@ -10,6 +10,11 @@ from src.kernel.lemma_bank import LemmaBank
 from src.language.dataset import build_lora_sft_dataset
 from src.language.engine import LocalLanguageBrain, check_narration_consistent
 from src.language.train_lora import train_lora_language_brain
+from src.narrator.translator import (
+    NarratorBrain,
+    _is_rewrite_faithful,
+    deterministic_english_to_spec,
+)
 from src.search.mcts_prover import MCTSProver
 
 
@@ -83,3 +88,40 @@ def test_local_language_brain_contradiction_guard_and_fallback() -> None:
     assert wrapped["status"] == "disproved"
     assert wrapped["graph6"] == "C~"
     assert wrapped["margin_50dp"] == "0.5505102572168219018"
+
+
+def test_lemma_bank_promotion_and_messy_english_normalizer_gate(tmp_path: Path) -> None:
+    """Verify LemmaBank promote_if_useful + persistence and faithfulness-gated English rewrites."""
+    bank = LemmaBank()
+    spec = parse_relation_prefix(["LEQ", "DIV", "MUL", "C_2", "M", "N", "LAM_1"], graph_class="CLASS_CONN")
+    lemma_path = tmp_path / "lemma_bank.jsonl"
+    assert bank.promote_if_useful(
+        spec,
+        ["TAC_RAYLEIGH_LOW", "TAC_HANDSHAKE", "TAC_CLOSE_DOMAIN"],
+        source_id="promo_t01",
+        persist_path=lemma_path,
+    )
+    assert lemma_path.is_file()
+
+    reloaded = LemmaBank()
+    assert reloaded.load_discoveries_dir(tmp_path) == 1
+    assert reloaded.try_close_by_lemma(spec) == "promo_t01"
+
+    # Casual math English parses natively via expanded synonyms
+    casual = deterministic_english_to_spec("For any connected graph, biggest eigenvalue never exceeds 1.5x avg degree")
+    assert casual.graph_class == "CLASS_CONN"
+
+    # Faithfulness gate blocks dropped numbers or altered graph classes
+    assert not _is_rewrite_faithful("for cubic graphs, alpha <= 1.5 * dom", "for connected graphs, alpha <= 1.5 * dom")
+    assert not _is_rewrite_faithful("lambda_1 <= 1.5 * d_avg", "lambda_1 <= 2 * d_avg")
+    assert _is_rewrite_faithful("for cubic graphs, lam_1 <= 1.5 * d_avg", "For connected cubic graphs, spectral radius is at most 1.5 times average degree")
+
+    # Normalizer fallback only succeeds when rewrite is faithful
+    nb_bad = NarratorBrain(normalizer_fn=lambda _q: "For connected graphs, spectral radius is at most 99")
+    assert nb_bad.normalizer_fn is not None
+    nb_good = NarratorBrain(
+        normalizer_fn=lambda _q: "For any connected graph, is spectral radius at most 1.5 times average degree?"
+    )
+    parsed_spec, src = nb_good.english_to_spec("can spectral radius beat 1.5 avg deg??? idk")
+    assert src == "llm_normalized_verified"
+    assert parsed_spec.graph_class == "CLASS_CONN"

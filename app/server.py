@@ -6,6 +6,7 @@ import io
 import json
 import math
 import mimetypes
+import re
 import threading
 import urllib.parse
 import webbrowser
@@ -318,7 +319,12 @@ def render_dark_graph_png(g6: str) -> bytes:
     nx.draw_networkx_labels(G, pos=pos, ax=ax, font_color="#111214", font_size=8, font_weight="bold")
     title = f"{g6}  (n={G.number_of_nodes()}, m={G.number_of_edges()})"
     if named is not None:
-        title += f"  •  {named.name}"
+        pretty_name = (
+            f"${named.name}$"
+            if (re.search(r"[_^{}]", named.name) and "$" not in named.name)
+            else named.name
+        )
+        title += f"  •  {pretty_name}"
     ax.set_title(title, color="#e5e7eb", fontsize=9.5, pad=8)
     ax.axis("off")
 

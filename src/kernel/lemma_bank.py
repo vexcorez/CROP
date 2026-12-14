@@ -9,7 +9,12 @@ from pathlib import Path
 import sympy
 
 from src.dsl.ast_nodes import ConjectureSpec, DSLParseError
-from src.dsl.tokenizer import ast_hash, parse_relation_prefix
+from src.dsl.tokenizer import (
+    ast_hash,
+    parse_relation_prefix,
+    to_latex,
+    to_prefix_tokens,
+)
 from src.kernel.tactics import ProofEnv
 
 
@@ -46,10 +51,10 @@ class LemmaBank:
         )
 
     def load_discoveries_dir(self, discoveries_dir: str | Path) -> int:
-        """Load verified theorems from proved.jsonl and created_and_proved.jsonl."""
+        """Load verified theorems from proved.jsonl, created_and_proved.jsonl, and lemma_bank.jsonl."""
         root = Path(discoveries_dir)
         added = 0
-        for fname in ("proved.jsonl", "created_and_proved.jsonl"):
+        for fname in ("proved.jsonl", "created_and_proved.jsonl", "lemma_bank.jsonl"):
             fpath = root / fname
             if not fpath.is_file():
                 continue
@@ -70,7 +75,7 @@ class LemmaBank:
                         env = ProofEnv(spec)
                         for tac in tactics:
                             res = env.step(str(tac))
-                            if not res.legal:
+                            if not res.valid:
                                 raise DSLParseError(f"Illegal stored tactic {tac}")
                         if not env.done:
                             continue
@@ -81,6 +86,44 @@ class LemmaBank:
                 except (json.JSONDecodeError, DSLParseError, TypeError, KeyError, ValueError):
                     continue
         return added
+
+    def promote_if_useful(
+        self,
+        spec: ConjectureSpec,
+        tactics: list[str],
+        source_id: str,
+        persist_path: str | Path | None = None,
+    ) -> bool:
+        """Re-verify a non-trivial proof (>=2 tactics), register it, and optionally append to disk."""
+        if len(tactics) < 2:
+            return False
+        key = ast_hash(spec)
+        if key in self._entries:
+            return False
+
+        env = ProofEnv(spec)
+        for tac in tactics:
+            res = env.step(str(tac))
+            if not res.valid:
+                return False
+        if not env.done:
+            return False
+
+        self.register(spec, source_id=source_id)
+        if persist_path is not None:
+            p = Path(persist_path)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            row = {
+                "id": source_id,
+                "graph_class": spec.graph_class,
+                "prefix_tokens": [spec.relation] + to_prefix_tokens(spec.lhs) + to_prefix_tokens(spec.rhs),
+                "latex": to_latex(spec),
+                "tactics": list(tactics),
+                "ast_hash": key,
+            }
+            with p.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(row) + "\n")
+        return True
 
     def try_close_by_lemma(self, spec: ConjectureSpec) -> str | None:
         """Return verified lemma_id if target spec's gap is provably >= a stored compatible lemma."""

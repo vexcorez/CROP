@@ -147,6 +147,38 @@ class LocalLanguageBrain(ChatBrain):
         text = tok.decode(gen, skip_special_tokens=True).strip()
         return text or None
 
+    @torch.no_grad()
+    def normalize_math_question(self, messy_query: str) -> str | None:
+        """Rewrite casual/messy English math phrasing into canonical English without loading uninitialized weights."""
+        if not self.is_loaded:
+            return None
+        tok = self._hf_tokenizer
+        mdl = self._hf_model
+        assert tok is not None and mdl is not None
+        sys_msg = (
+            "Rewrite the user's casual math question into a single clear canonical English math statement "
+            "or command (such as 'For any connected graph, is ... at most ...?', 'plot ...', or 'integral of ...'). "
+            "Preserve EVERY number, multiplier, inequality direction, and graph class (connected, tree, bipartite, "
+            "cubic, planar, triangle-free) exactly. Output ONLY the rewritten line with no extra commentary."
+        )
+        msgs = [
+            {"role": "system", "content": sys_msg},
+            {"role": "user", "content": messy_query.strip()},
+        ]
+        prompt_text = tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True)
+        inputs = tok(prompt_text, return_tensors="pt").to(self.device)
+        ctx = mdl.disable_adapter() if hasattr(mdl, "disable_adapter") else nullcontext()
+        with ctx:
+            out_ids = mdl.generate(
+                **inputs,
+                max_new_tokens=72,
+                do_sample=False,
+                pad_token_id=tok.eos_token_id,
+            )
+        gen = out_ids[0, inputs["input_ids"].shape[1] :]
+        rewritten = tok.decode(gen, skip_special_tokens=True).strip().splitlines()[0].strip(" \"'`")
+        return rewritten or None
+
     def respond_chat(self, query: str, history: list[dict[str, str]] | None = None) -> dict[str, Any]:
         """Use CROP identity guard first, then Qwen2.5-0.5B sanitized chat, then ChatBrain fallback."""
         guarded = match_identity_or_guard(query)

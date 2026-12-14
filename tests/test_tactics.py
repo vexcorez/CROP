@@ -70,3 +70,30 @@ def test_refuse_refutable_targets_r01_to_r03() -> None:
                 if key not in visited:
                     visited.add(key)
                     queue.append((nxt, depth + 1))
+
+
+def test_class_specific_tactics_close_formally() -> None:
+    """Verify planar, cubic, bipartite, and domination class tactics prove real theorems cleanly."""
+    targets = _load_targets()
+
+    # F11_cubic_alpha_twice_dom: alpha(G) <= 2*gamma(G) for cubic graphs
+    env_cubic = ProofEnv(targets["F11_cubic_alpha_twice_dom"])
+    for tac in ("TAC_TRANSITIVE_UB", "TAC_TRANSITIVE_LB", "TAC_CLOSE_DOMAIN"):
+        assert tac in env_cubic.legal_actions()
+        assert env_cubic.step(tac).valid
+    assert env_cubic.done
+
+    class_cases: list[tuple[list[str], str, list[str]]] = [
+        (["LEQ", "M", "SUB", "MUL", "C_3", "N", "C_6"], "CLASS_PLANAR", ["TAC_EDGE_COMPLETE", "TAC_CLOSE_DOMAIN"]),
+        (["LEQ", "CHI", "C_4"], "CLASS_PLANAR", ["TAC_TRANSITIVE_UB", "TAC_CLOSE_DOMAIN"]),
+        (["LEQ", "D_MIN", "C_5"], "CLASS_PLANAR", ["TAC_TRANSITIVE_UB", "TAC_CLOSE_DOMAIN"]),
+        (["LEQ", "DIV", "N", "C_2", "ALPHA"], "CLASS_BIP", ["TAC_TRANSITIVE_LB", "TAC_CLOSE_DOMAIN"]),
+        (["LEQ", "DIV", "N", "ADD", "D_MAX", "C_1", "DOM"], "CLASS_CONN", ["TAC_TRANSITIVE_LB", "TAC_CLOSE_DOMAIN"]),
+    ]
+    for prefix, cls_tok, plan in class_cases:
+        spec = parse_relation_prefix(prefix, graph_class=cls_tok)
+        env = ProofEnv(spec)
+        for tac in plan:
+            assert tac in env.legal_actions(), f"{tac} not legal on {cls_tok} {prefix} (goal={env.goal})"
+            assert env.step(tac).valid
+        assert env.done, f"Failed to close {cls_tok} {prefix} (goal={env.goal})"

@@ -683,16 +683,147 @@ def _solve_plot(query: str) -> dict[str, Any] | None:
         except (DSLParseError, TypeError, ValueError):
             pass
 
+    if re.search(r"(?:<=|>=|<|>)", body):
+        for pat, op_sym in ((r"<=", "<="), (r">=", ">="), (r"<", "<"), (r">", ">")):
+            m_rel = re.search(pat, body)
+            if not m_rel:
+                continue
+            lhs_e = parse_sympy_expr(body[: m_rel.start()].strip())
+            rhs_e = parse_sympy_expr(body[m_rel.end() :].strip())
+            vars_2d = sorted(lhs_e.free_symbols | rhs_e.free_symbols, key=lambda s: s.name)
+            x_sym = next((s for s in vars_2d if s.name == "x"), sympy.Symbol("x", real=True))
+            y_sym = next((s for s in vars_2d if s.name == "y"), sympy.Symbol("y", real=True))
+            y_min, y_max = x_min, x_max
+            n_grid = 42
+            xs_g = np.linspace(x_min, x_max, n_grid)
+            ys_g = np.linspace(y_min, y_max, n_grid)
+            gx, gy = np.meshgrid(xs_g, ys_g)
+            diff_fn = sympy.lambdify((x_sym, y_sym), lhs_e - rhs_e, modules=["numpy"])
+            try:
+                vals = np.asarray(diff_fn(gx, gy), dtype=float)
+            except (ZeroDivisionError, ValueError, TypeError, OverflowError, FloatingPointError):
+                vals = np.full(gx.shape, np.nan, dtype=float)
+            if vals.shape != gx.shape:
+                vals = np.broadcast_to(vals, gx.shape)
+            finite = np.isfinite(vals)
+            if op_sym == "<=":
+                hold = finite & (vals <= 1e-7)
+            elif op_sym == ">=":
+                hold = finite & (vals >= -1e-7)
+            elif op_sym == "<":
+                hold = finite & (vals < -1e-7)
+            else:
+                hold = finite & (vals > 1e-7)
+            mask = [[1 if bool(hold[r, c]) else 0 for c in range(n_grid)] for r in range(n_grid)]
+
+            boundary_segments: list[list[list[float]]] = []
+            try:
+                sol_y = sympy.solve(lhs_e - rhs_e, y_sym)
+                for sy in sol_y[:2]:
+                    if len(sy.free_symbols - {x_sym}) == 0:
+                        boundary_segments.extend(_sample_curve(sy, x_sym, x_min, x_max))
+            except (TypeError, ValueError, NotImplementedError):
+                pass
+
+            rel_tex = {"<=": r"\le", ">=": r"\ge", "<": "<", ">": ">"}[op_sym]
+            expr_tex = rf"{sympy.latex(lhs_e)} {rel_tex} {sympy.latex(rhs_e)}"
+            return {
+                "status": "solved",
+                "domain": "plotting",
+                "translator_source": "symbolic_kernel",
+                "latex": expr_tex,
+                "spec_summary": f"Inequality region {lhs_e} {op_sym} {rhs_e}",
+                "explanation": (
+                    f"Shaded the solution region where ${expr_tex}$ holds over "
+                    f"$x, y \\in [{x_min:g}, {x_max:g}]$. Hover anywhere to inspect coordinates."
+                ),
+                "widgets": [
+                    {
+                        "type": "region_plot",
+                        "title": "Inequality Solution Region",
+                        "x_label": x_sym.name,
+                        "y_label": y_sym.name,
+                        "x_range": [round(float(x_min), 5), round(float(x_max), 5)],
+                        "y_range": [round(float(y_min), 5), round(float(y_max), 5)],
+                        "mask": mask,
+                        "boundary_segments": boundary_segments,
+                        "strict": op_sym in {"<", ">"},
+                    }
+                ],
+                "thought_steps": [
+                    f"Parsed 2D inequality {lhs_e} {op_sym} {rhs_e}",
+                    f"Evaluated feasible region across {n_grid}×{n_grid} coordinate grid",
+                ],
+            }
+
     expr_parts = [p.strip() for p in body.split(",") if p.strip()]
     parsed_exprs: list[sympy.Expr] = []
     for part in expr_parts[:4]:
-        part_clean = re.sub(r"^(?:y|f\s*\(\s*[a-z]\s*\))\s*=\s*", "", part, flags=re.IGNORECASE).strip()
+        part_clean = re.sub(r"^(?:y|z|f\s*\([^)]*\))\s*=\s*", "", part, flags=re.IGNORECASE).strip()
         parsed_exprs.append(parse_sympy_expr(part_clean))
 
     if not parsed_exprs:
         return None
 
     all_free = sorted({s for e in parsed_exprs for s in e.free_symbols}, key=lambda s: s.name)
+    if len(parsed_exprs) == 1 and len(all_free) == 2:
+        expr2 = parsed_exprs[0]
+        v0, v1 = all_free[0], all_free[1]
+        y_min, y_max = x_min, x_max
+        n_grid = 34
+        xs_g = np.linspace(x_min, x_max, n_grid)
+        ys_g = np.linspace(y_min, y_max, n_grid)
+        gx, gy = np.meshgrid(xs_g, ys_g)
+        fn2 = sympy.lambdify((v0, v1), expr2, modules=["numpy"])
+        try:
+            zz = np.asarray(fn2(gx, gy), dtype=float)
+        except (ZeroDivisionError, ValueError, TypeError, OverflowError, FloatingPointError):
+            zz = np.full(gx.shape, np.nan, dtype=float)
+        if zz.shape != gx.shape:
+            zz = np.broadcast_to(zz, gx.shape)
+        finite_z = zz[np.isfinite(zz) & (np.abs(zz) <= 1e4)]
+        if finite_z.size >= 4:
+            z_lo, z_hi = float(np.percentile(finite_z, 2)), float(np.percentile(finite_z, 98))
+            if abs(z_hi - z_lo) < 1e-6:
+                z_lo -= 1.0
+                z_hi += 1.0
+            grid = [
+                [
+                    round(float(np.clip(zz[r, c], z_lo, z_hi)), 4)
+                    if (np.isfinite(zz[r, c]) and abs(zz[r, c]) <= 1e4)
+                    else None
+                    for c in range(n_grid)
+                ]
+                for r in range(n_grid)
+            ]
+            return {
+                "status": "solved",
+                "domain": "plotting",
+                "translator_source": "symbolic_kernel",
+                "latex": rf"z = {sympy.latex(expr2)}",
+                "spec_summary": f"Contour heatmap of z = {expr2}",
+                "explanation": (
+                    f"Plotted 2D scalar surface heatmap of $z = {sympy.latex(expr2)}$ over "
+                    f"${v0.name}, {v1.name} \\in [{x_min:g}, {x_max:g}]$. Hover to read exact surface values."
+                ),
+                "widgets": [
+                    {
+                        "type": "contour_plot",
+                        "title": f"2D Heatmap ({v0.name}, {v1.name})",
+                        "x_label": v0.name,
+                        "y_label": v1.name,
+                        "x_range": [round(float(x_min), 5), round(float(x_max), 5)],
+                        "y_range": [round(float(y_min), 5), round(float(y_max), 5)],
+                        "z_min": round(z_lo, 4),
+                        "z_max": round(z_hi, 4),
+                        "grid": grid,
+                    }
+                ],
+                "thought_steps": [
+                    f"Parsed 2-variable expression f({v0.name}, {v1.name}) = {expr2}",
+                    f"Sampled {n_grid}×{n_grid} surface grid cleanly",
+                ],
+            }
     var = _choose_primary_var(parsed_exprs[0]) if not all_free else all_free[0]
     if not explicit_range and any(e.has(sympy.log) or (e.has(sympy.Pow) and "sqrt" in str(e)) for e in parsed_exprs):
         x_min, x_max = 0.05, 10.0
