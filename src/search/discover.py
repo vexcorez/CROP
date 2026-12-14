@@ -212,10 +212,10 @@ def render_discovery_markdown(
     records: list[dict[str, Any]],
     stats: dict[str, Any],
     *,
-    title: str = "CROP Autonomous Discovery Dossier",
+    title: str = "CROP Discovery Log",
     top_n: int = 25,
 ) -> str:
-    """Render an AI-ready and mathematician-ready Markdown briefing of noteworthy discoveries."""
+    """Render a structured Markdown summary of verified discoveries."""
     ranked = sorted(records, key=lambda r: float(r.get("interestingness_score", 0.0)), reverse=True)
     lines: list[str] = [
         f"# {title}",
@@ -317,7 +317,7 @@ def run_discovery_loop(
     on_event: Callable[[dict[str, Any]], None] | None = None,
     use_loaded_model: CROPTransformer | None = None,
 ) -> dict[str, Any]:
-    """Continuously propose, screen, prove/refute, score, and log discoveries into a master AI-ready dossier."""
+    """Continuously propose, screen, prove/refute, score, and log verified discoveries."""
     t0 = time.perf_counter()
     deadline = t0 + max(0.01, float(minutes)) * 60.0
     disc_dir = Path(discoveries_dir)
@@ -336,15 +336,17 @@ def run_discovery_loop(
 
     rng = np.random.default_rng(seed)
     battery = build_screening_battery(seed=seed, target_size=64)
-    prover = MCTSProver(model=math_model, device=device, seed=seed, lemma_bank=lemma_bank)
+    effective_sims = min(simulations, 32) if device.type == "cpu" else simulations
+    effective_ce_gens = min(ce_generations, 4) if device.type == "cpu" else ce_generations
+    prover = MCTSProver(model=math_model, device=device, timeout_sec=2.5, seed=seed, lemma_bank=lemma_bank)
     refuter = CERefuter(
         model=math_model,
         device=device,
-        population_size=48,
-        generations_per_order=ce_generations,
+        population_size=32,
+        generations_per_order=effective_ce_gens,
         seed=seed,
     )
-    ext_opt = ExtremalOptimizer(top_k=3, generations=2, population_size=24, seed=seed)
+    ext_opt = ExtremalOptimizer(top_k=3, generations=2, population_size=20, seed=seed)
 
     stats: dict[str, Any] = {
         "candidates_tested": 0,
@@ -503,7 +505,7 @@ def run_discovery_loop(
                     continue
 
             trace.append("Passed 64-graph canonical battery (0/64 violations)")
-            if _should_stop():
+            if _should_stop() or time.perf_counter() >= deadline:
                 break
 
             # 2. Symbolic proof search via PUCT MCTS + LemmaBank
@@ -512,12 +514,18 @@ def run_discovery_loop(
                     {
                         "stage": "thinking",
                         "stage_tag": "prove",
-                        "thought": f"Passed 64-graph screen! Searching symbolic proof via MCTS ({simulations} sims)...",
+                        "thought": f"Passed 64-graph screen! Searching symbolic proof via MCTS ({effective_sims} sims)...",
                         "latex": base["latex"],
                         "stats": dict(stats),
                     }
                 )
-                proof_res = prover.prove(spec, simulations=simulations)
+                rem_budget = max(0.25, min(2.5, deadline - time.perf_counter()))
+                proof_res = prover.prove(
+                    spec,
+                    simulations=effective_sims,
+                    timeout_sec=rem_budget,
+                    stop_event=stop_event,
+                )
                 if proof_res.proved:
                     env = ProofEnv(spec)
                     ok = all(env.step(tac).valid for tac in proof_res.tactics) and env.done
@@ -576,7 +584,7 @@ def run_discovery_loop(
                             time.sleep(cooldown_ms / 1000.0)
                         continue
 
-            if _should_stop():
+            if _should_stop() or time.perf_counter() >= deadline:
                 break
             trace.append("MCTS did not close proof; launching CE-RL counterexample evolution (n=4..10)")
             _emit(
@@ -590,7 +598,14 @@ def run_discovery_loop(
             )
 
             # 3. Cross-Entropy RL counterexample hunt
-            ref_res = refuter.refute(spec, node_schedule=(4, 6, 8, 10), max_generations=ce_generations)
+            ce_deadline = min(deadline, time.perf_counter() + 3.5)
+            ref_res = refuter.refute(
+                spec,
+                node_schedule=(4, 6, 8, 10),
+                max_generations=effective_ce_gens,
+                deadline=ce_deadline,
+                stop_event=stop_event,
+            )
             if ref_res.refuted and ref_res.audit_verdict is not None and ref_res.graph is not None:
                 named = identify_named_graph(ref_res.graph)
                 n_ce = ref_res.graph.number_of_nodes()
@@ -648,7 +663,7 @@ def run_discovery_loop(
                     time.sleep(cooldown_ms / 1000.0)
                 continue
 
-            if _should_stop():
+            if _should_stop() or time.perf_counter() >= deadline:
                 break
 
             # 4. Extremal witness + open candidate log
@@ -762,7 +777,7 @@ def run_discovery_loop(
         console.print()
         console.print(tbl)
         console.print(
-            f"[dim]Master Log: {master_log_path}  |  JSON: {report_path}  |  Markdown: {stats['report_md_path']}[/dim]"
+            f"[dim]Master Log: {master_log_path}  |  Report: {report_path}  |  Summary: {stats['report_md_path']}[/dim]"
         )
 
     return stats

@@ -357,17 +357,26 @@ class ProofEnv:
             return False, g, False, "No applicable AM-GM pattern"
 
         if tactic_token == "TAC_SQUARE_POS":
+            has_radical = any(
+                isinstance(atom, sympy.Pow) and atom.exp.is_Rational and not atom.exp.is_Integer
+                for atom in g.atoms(sympy.Pow)
+            )
+            sq_used = self.history.count("TAC_SQUARE_POS")
+            if sq_used >= 2 or (not has_radical and sq_used >= 1) or sympy.count_ops(g) > 35:
+                return False, g, False, "Squaring cap reached (prevents exponential degree blowup)"
             split = _split_pos_neg_terms(g, self.symbols, cls)
             if split is None:
                 return False, g, False, "Cannot confirm both sides non-negative for squaring"
             b_expr, a_expr = split
             new_g = sympy.expand(b_expr**2 - a_expr**2)
-            if new_g == g:
-                return False, g, False, "Squaring produced no change"
+            if new_g == g or sympy.count_ops(new_g) > 90:
+                return False, g, False, "Squaring produced no useful simplification"
             return True, new_g, False, "Squared both non-negative sides"
 
         if tactic_token == "TAC_DIFF_EXPAND":
             new_g = sympy.expand(sympy.together(g))
+            if new_g == g:
+                return False, g, False, "Expression is already expanded"
             return True, new_g, False, "Expanded and combined fractions"
 
         if tactic_token == "TAC_TRANSITIVE_UB":

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 import sympy
+
+_SLOW_SYMPY_FUNCS = (sympy.Min, sympy.Max, sympy.log, sympy.Abs)
 
 from src.dsl.ast_nodes import ConjectureSpec, DSLParseError
 from src.dsl.tokenizer import (
@@ -125,24 +128,37 @@ class LemmaBank:
                 f.write(json.dumps(row) + "\n")
         return True
 
-    def try_close_by_lemma(self, spec: ConjectureSpec) -> str | None:
+    def try_close_by_lemma(self, spec: ConjectureSpec, max_ms: float = 40.0) -> str | None:
         """Return verified lemma_id if target spec's gap is provably >= a stored compatible lemma."""
         if not self._entries:
             return None
         target_env = ProofEnv(spec)
         target_gap = target_env.goal
+        target_syms = target_gap.free_symbols
+        target_has_slow = target_gap.has(*_SLOW_SYMPY_FUNCS)
+        target_hash = ast_hash(spec)
+        deadline = time.perf_counter() + max(0.005, max_ms / 1000.0)
+
         for entry in self._entries.values():
             if entry.graph_class != "CLASS_CONN" and entry.graph_class != spec.graph_class:
                 continue
-            if entry.ast_key == ast_hash(spec):
+            if entry.ast_key == target_hash:
                 return entry.lemma_id
+            if time.perf_counter() > deadline:
+                break
+            entry_syms = entry.gap.free_symbols
+            if entry_syms and entry_syms.isdisjoint(target_syms):
+                continue
+            if target_has_slow or entry.gap.has(*_SLOW_SYMPY_FUNCS):
+                continue
             try:
-                diff = sympy.simplify(target_gap - entry.gap)
+                diff = sympy.expand(target_gap - entry.gap)
                 if diff == 0 or diff.is_nonnegative is True:
                     return entry.lemma_id
-                factored = sympy.factor(diff)
-                if factored == 0 or factored.is_nonnegative is True:
-                    return entry.lemma_id
+                if diff.is_polynomial() and len(diff.free_symbols) <= 3 and sympy.count_ops(diff) <= 24:
+                    factored = sympy.factor(diff)
+                    if factored == 0 or factored.is_nonnegative is True:
+                        return entry.lemma_id
             except (TypeError, ValueError, ZeroDivisionError):
                 continue
         return None

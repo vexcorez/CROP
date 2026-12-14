@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -133,9 +134,12 @@ class MCTSProver:
         self,
         spec: ConjectureSpec,
         simulations: int = 64,
+        timeout_sec: float | None = None,
+        stop_event: threading.Event | None = None,
     ) -> ProofResult:
         """Run PUCT MCTS search in ProofEnv for up to `simulations` rollouts."""
-        deadline = time.perf_counter() + self.timeout_sec
+        budget = self.timeout_sec if timeout_sec is None else max(0.05, float(timeout_sec))
+        deadline = time.perf_counter() + budget
         root_env = ProofEnv(spec)
         root_priors, _, root_ids = self._evaluate_state(spec, root_env, is_root=True)
         if self.lemma_bank is not None and self.lemma_bank.try_close_by_lemma(spec) is not None:
@@ -181,7 +185,7 @@ class MCTSProver:
         sims_run = 0
 
         for sim_i in range(simulations):
-            if time.perf_counter() > deadline:
+            if time.perf_counter() > deadline or (stop_event is not None and stop_event.is_set()):
                 break
             sims_run = sim_i + 1
 

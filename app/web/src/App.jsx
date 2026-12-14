@@ -12,8 +12,10 @@ import {
   Tick02Icon
 } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react';
+import GlassSurface from './components/GlassSurface';
 import InlineWidgets from './components/InlineWidgets';
 import MagicBento from './components/MagicBento';
+import MagneticSurface from './components/MagneticSurface';
 import PromptBar from './components/PromptBar';
 import RichMathText from './components/RichMathText';
 import SearchVisualizer from './components/SearchVisualizer';
@@ -157,7 +159,6 @@ export default function App() {
   const [sessionSort, setSessionSort] = useState('newest');
   const [sessionClassFilter, setSessionClassFilter] = useState('all');
   const [sessionSearch, setSessionSearch] = useState('');
-  const [copiedMdId, setCopiedMdId] = useState(null);
   const [customMinutes, setCustomMinutes] = useState(30);
   const [customMode, setCustomMode] = useState('mixed');
   const [pinnedHashes, setPinnedHashes] = useState(() => {
@@ -180,19 +181,6 @@ export default function App() {
   const togglePinDiscovery = key => {
     if (!key) return;
     setPinnedHashes(prev => (prev.includes(key) ? prev.filter(x => x !== key) : [key, ...prev]));
-  };
-
-  const copyMarkdownForAI = async sid => {
-    try {
-      const res = await fetch(`/api/discovery/export_md?id=${encodeURIComponent(sid)}`);
-      if (!res.ok) return;
-      const md = await res.text();
-      await navigator.clipboard.writeText(md);
-      setCopiedMdId(sid);
-      setTimeout(() => setCopiedMdId(prev => (prev === sid ? null : prev)), 1800);
-    } catch {
-      // ignore clipboard errors
-    }
   };
 
   const copyLatexFor = async msg => {
@@ -624,13 +612,25 @@ export default function App() {
 
   const discoveryKPIs = useMemo(() => {
     const counts = status?.discovery_counts || {};
-    return [
-      { label: 'Proved', title: `${counts.proved || 0}`, description: 'Verified step-by-step theorems', visual: 'automation' },
-      { label: 'Disproved', title: `${counts.disproved || 0}`, description: 'Refuted with exact counterexamples', visual: 'analytics' },
-      { label: 'Discovered', title: `${counts.created_and_proved || 0}`, description: 'New theorems found & proved', visual: 'integration' },
-      { label: 'Extremal', title: `${counts.extremal || 0}`, description: 'Sharp boundary graphs explored', visual: 'dashboard' }
+    const defs = [
+      { kind: 'proved', label: 'Proved', val: counts.proved || 0, desc: 'Verified step-by-step theorems' },
+      { kind: 'disproved', label: 'Disproved', val: counts.disproved || 0, desc: 'Refuted with exact counterexamples' },
+      { kind: 'created_and_proved', label: 'Discovered', val: counts.created_and_proved || 0, desc: 'New theorems found & proved' },
+      { kind: 'extremal', label: 'Extremal', val: counts.extremal || 0, desc: 'Sharp boundary graphs explored' }
     ];
-  }, [status]);
+    return defs.map(d => ({
+      id: d.kind,
+      title: String(d.val),
+      onClick: () => setDiscFilter(prev => (prev === d.kind ? 'all' : d.kind)),
+      content: (
+        <div className={`bento-kpi-inner ${discFilter === d.kind ? 'is-selected' : ''}`}>
+          <div className="kpi-label">{d.label}</div>
+          <div className="kpi-value">{d.val}</div>
+          <div className="kpi-desc">{d.desc}</div>
+        </div>
+      )
+    }));
+  }, [status, discFilter]);
 
   const flatDiscoveries = useMemo(() => {
     const logs = discoveries.logs || {};
@@ -748,7 +748,18 @@ export default function App() {
               {!activeChat ? (
                 <div className="hero-wrap">
                   <div className="hero-emblem">
-                    <img src="/crop-logo.svg" alt="CROP" className="hero-logo" />
+                    <GlassSurface
+                      width={76}
+                      height={76}
+                      borderRadius={22}
+                      distortionScale={-110}
+                      displace={0.35}
+                      backgroundOpacity={0.07}
+                      brightness={48}
+                      opacity={0.92}
+                    >
+                      <img src="/crop-logo.svg" alt="CROP" className="hero-logo" />
+                    </GlassSurface>
                   </div>
                   <h1 className="hero-title">What can I help you solve?</h1>
                   <p className="hero-sub">
@@ -762,7 +773,9 @@ export default function App() {
                       gap={12}
                       radius={14}
                       theme="dark"
-                      glowColor="#d4d7dc"
+                      glowColor="#e5e7eb"
+                      enableTilt={true}
+                      enableMagnetism={true}
                       enableBorderGlow={true}
                       enableSpotlight={true}
                       enableStars={false}
@@ -819,7 +832,7 @@ export default function App() {
                               {msg.discoverySessionId && (() => {
                                 const sess = discoverySessions.find(s => s.id === msg.discoverySessionId);
                                 return (
-                                  <div className="disc-session-card">
+                                  <MagneticSurface className="disc-session-card" magnet={4} tilt={2.4}>
                                     <div className="disc-session-card__left">
                                       <div className="disc-session-card__title">
                                         <span className={`dot ${sess?.status === 'running' ? 'dot--pulse' : 'dot--idle'}`} />
@@ -857,7 +870,7 @@ export default function App() {
                                         </button>
                                       )}
                                     </div>
-                                  </div>
+                                  </MagneticSurface>
                                 );
                               })()}
 
@@ -1039,26 +1052,12 @@ export default function App() {
                       Stop
                     </button>
                   )}
-                  <button
-                    type="button"
-                    className="ghost-action-btn"
-                    onClick={() => copyMarkdownForAI(s.id)}
-                  >
-                    {copiedMdId === s.id ? 'Copied for AI!' : 'Copy for AI (.md)'}
-                  </button>
-                  <a
-                    href={`/api/discovery/export_md?id=${encodeURIComponent(s.id)}`}
-                    className="ghost-action-btn"
-                    style={{ textDecoration: 'none' }}
-                  >
-                    Export .md
-                  </a>
                   <a
                     href={`/api/discovery/report?id=${encodeURIComponent(s.id)}`}
                     className="run-btn"
                     style={{ textDecoration: 'none' }}
                   >
-                    Report .json
+                    Download Log
                   </a>
                 </div>
               </div>
@@ -1067,85 +1066,167 @@ export default function App() {
                 <div className="session-progress-fill" style={{ width: `${Math.min(100, s.progress_pct || 0)}%` }} />
               </div>
 
-              <div className="kpi-grid">
-                <div className="kpi-card">
-                  <div className="kpi-label">Tested</div>
-                  <div className="kpi-value">{s.stats?.candidates_tested || 0}</div>
-                </div>
-                <div className="kpi-card">
-                  <div className="kpi-label">Proved</div>
-                  <div className="kpi-value">{provedN}</div>
-                </div>
-                <div className="kpi-card">
-                  <div className="kpi-label">Disproved (Hidden CE)</div>
-                  <div className="kpi-value">
-                    {s.stats?.disproved || 0} <span className="muted-sm">({hiddenCeN})</span>
-                  </div>
-                </div>
-                <div className="kpi-card">
-                  <div className="kpi-label">Open / Lemmas</div>
-                  <div className="kpi-value">
-                    {openN} <span className="muted-sm">/ +{s.stats?.lemmas_promoted || 0}</span>
-                  </div>
-                </div>
+              <div className="bento-kpis" style={{ marginBottom: 12 }}>
+                <MagicBento
+                  items={[
+                    {
+                      id: 'tested',
+                      title: String(s.stats?.candidates_tested || 0),
+                      onClick: () => setSessionFilter('all'),
+                      content: (
+                        <div className={`bento-kpi-inner ${sessionFilter === 'all' ? 'is-selected' : ''}`}>
+                          <div className="kpi-label">Tested</div>
+                          <div className="kpi-value">{s.stats?.candidates_tested || 0}</div>
+                          <div className="kpi-desc">{s.candidates_per_min || 0} candidates/min</div>
+                        </div>
+                      )
+                    },
+                    {
+                      id: 'proved',
+                      title: String(provedN),
+                      onClick: () => setSessionFilter(prev => (prev === 'proved' ? 'all' : 'proved')),
+                      content: (
+                        <div className={`bento-kpi-inner ${sessionFilter === 'proved' ? 'is-selected' : ''}`}>
+                          <div className="kpi-label">Proved</div>
+                          <div className="kpi-value">{provedN}</div>
+                          <div className="kpi-desc">Verified MCTS proofs</div>
+                        </div>
+                      )
+                    },
+                    {
+                      id: 'disproved',
+                      title: String(s.stats?.disproved || 0),
+                      onClick: () => setSessionFilter(prev => (prev === 'disproved' ? 'all' : 'disproved')),
+                      content: (
+                        <div className={`bento-kpi-inner ${sessionFilter === 'disproved' ? 'is-selected' : ''}`}>
+                          <div className="kpi-label">Disproved (Hidden CE)</div>
+                          <div className="kpi-value">
+                            {s.stats?.disproved || 0} <span className="muted-sm">({hiddenCeN})</span>
+                          </div>
+                          <div className="kpi-desc">Exact counterexamples</div>
+                        </div>
+                      )
+                    },
+                    {
+                      id: 'open',
+                      title: String(openN),
+                      onClick: () => setSessionFilter(prev => (prev === 'open' ? 'all' : 'open')),
+                      content: (
+                        <div className={`bento-kpi-inner ${sessionFilter === 'open' ? 'is-selected' : ''}`}>
+                          <div className="kpi-label">Open / Lemmas</div>
+                          <div className="kpi-value">
+                            {openN} <span className="muted-sm">/ +{s.stats?.lemmas_promoted || 0}</span>
+                          </div>
+                          <div className="kpi-desc">Extremal &amp; promoted</div>
+                        </div>
+                      )
+                    }
+                  ]}
+                  columns={4}
+                  rowHeight={122}
+                  gap={12}
+                  radius={14}
+                  theme="dark"
+                  glowColor="#e5e7eb"
+                  enableTilt={true}
+                  enableMagnetism={true}
+                  enableSpotlight={true}
+                  enableBorderGlow={true}
+                  clickEffect={true}
+                  enableStars={false}
+                  textAutoHide={false}
+                />
               </div>
 
-              <div className="analytics-strip">
-                <div className="analytics-card">
-                  <div className="analytics-card__head">
-                    <span>Outcome Mix</span>
-                    <span className="muted-sm">{rawList.length} logged</span>
-                  </div>
-                  <div className="dist-bar">
-                    <div className="dist-seg dist-seg--proved" style={{ width: `${(provedN / distTotal) * 100}%` }} title={`Proved: ${provedN}`} />
-                    <div className="dist-seg dist-seg--cerl" style={{ width: `${(hiddenCeN / distTotal) * 100}%` }} title={`Hidden CE-RL: ${hiddenCeN}`} />
-                    <div className="dist-seg dist-seg--open" style={{ width: `${(openN / distTotal) * 100}%` }} title={`Open Extremal: ${openN}`} />
-                    <div className="dist-seg dist-seg--screen" style={{ width: `${(screenCeN / distTotal) * 100}%` }} title={`Disproved (Screen): ${screenCeN}`} />
-                  </div>
-                  <div className="dist-legend">
-                    <span><i className="leg-dot leg-dot--proved" />Proved {provedN}</span>
-                    <span><i className="leg-dot leg-dot--cerl" />Hidden CE {hiddenCeN}</span>
-                    <span><i className="leg-dot leg-dot--open" />Open {openN}</span>
-                    <span><i className="leg-dot leg-dot--screen" />Screen {screenCeN}</span>
-                  </div>
-                </div>
-
-                <div className="analytics-card">
-                  <div className="analytics-card__head">
-                    <span>Interestingness Trajectory</span>
-                    <span className="muted-sm">Top {s.top_score || 0} · Avg {s.avg_score || 0}</span>
-                  </div>
-                  {sparkPts ? (
-                    <svg viewBox="0 0 220 48" className="score-sparkline" preserveAspectRatio="none">
-                      <line x1="0" y1="24" x2="220" y2="24" stroke="rgba(255,255,255,0.08)" strokeDasharray="3 3" />
-                      <polyline fill="none" stroke="#e5e7eb" strokeWidth="1.8" points={sparkPts} />
-                    </svg>
-                  ) : (
-                    <div className="muted-sm" style={{ paddingTop: 12 }}>Collecting score samples…</div>
-                  )}
-                </div>
-
-                <div className="analytics-card">
-                  <div className="analytics-card__head">
-                    <span>Graph Class Coverage</span>
-                    <span className="muted-sm">{classEntries.length} classes</span>
-                  </div>
-                  <div className="class-bars">
-                    {classEntries.length === 0 ? (
-                      <div className="muted-sm">Waiting for candidates…</div>
-                    ) : (
-                      classEntries.slice(0, 4).map(([clsName, cnt]) => (
-                        <div key={clsName} className="class-bar-row">
-                          <span className="class-bar-name">{clsName.replace(' graphs', '')}</span>
-                          <div className="class-bar-track">
-                            <div className="class-bar-fill" style={{ width: `${(cnt / maxClassCnt) * 100}%` }} />
+              <div className="bento-kpis" style={{ marginBottom: 16 }}>
+                <MagicBento
+                  items={[
+                    {
+                      id: 'mix',
+                      title: 'Outcome Mix',
+                      content: (
+                        <div className="bento-analytics-inner">
+                          <div className="analytics-card__head">
+                            <span>Outcome Mix</span>
+                            <span className="muted-sm">{rawList.length} logged</span>
                           </div>
-                          <span className="class-bar-cnt">{cnt}</span>
+                          <div className="dist-bar">
+                            <div className="dist-seg dist-seg--proved" style={{ width: `${(provedN / distTotal) * 100}%` }} title={`Proved: ${provedN}`} />
+                            <div className="dist-seg dist-seg--cerl" style={{ width: `${(hiddenCeN / distTotal) * 100}%` }} title={`Hidden CE-RL: ${hiddenCeN}`} />
+                            <div className="dist-seg dist-seg--open" style={{ width: `${(openN / distTotal) * 100}%` }} title={`Open Extremal: ${openN}`} />
+                            <div className="dist-seg dist-seg--screen" style={{ width: `${(screenCeN / distTotal) * 100}%` }} title={`Disproved (Screen): ${screenCeN}`} />
+                          </div>
+                          <div className="dist-legend">
+                            <span><i className="leg-dot leg-dot--proved" />Proved {provedN}</span>
+                            <span><i className="leg-dot leg-dot--cerl" />Hidden CE {hiddenCeN}</span>
+                            <span><i className="leg-dot leg-dot--open" />Open {openN}</span>
+                            <span><i className="leg-dot leg-dot--screen" />Screen {screenCeN}</span>
+                          </div>
                         </div>
-                      ))
-                    )}
-                  </div>
-                </div>
+                      )
+                    },
+                    {
+                      id: 'trajectory',
+                      title: 'Interestingness Trajectory',
+                      content: (
+                        <div className="bento-analytics-inner">
+                          <div className="analytics-card__head">
+                            <span>Interestingness Trajectory</span>
+                            <span className="muted-sm">Top {s.top_score || 0} · Avg {s.avg_score || 0}</span>
+                          </div>
+                          {sparkPts ? (
+                            <svg viewBox="0 0 220 48" className="score-sparkline" preserveAspectRatio="none">
+                              <line x1="0" y1="24" x2="220" y2="24" stroke="rgba(255,255,255,0.08)" strokeDasharray="3 3" />
+                              <polyline fill="none" stroke="#e5e7eb" strokeWidth="1.8" points={sparkPts} />
+                            </svg>
+                          ) : (
+                            <div className="muted-sm" style={{ paddingTop: 12 }}>Collecting score samples…</div>
+                          )}
+                        </div>
+                      )
+                    },
+                    {
+                      id: 'classes',
+                      title: 'Graph Class Coverage',
+                      content: (
+                        <div className="bento-analytics-inner">
+                          <div className="analytics-card__head">
+                            <span>Graph Class Coverage</span>
+                            <span className="muted-sm">{classEntries.length} classes</span>
+                          </div>
+                          <div className="class-bars">
+                            {classEntries.length === 0 ? (
+                              <div className="muted-sm">Waiting for candidates…</div>
+                            ) : (
+                              classEntries.slice(0, 4).map(([clsName, cnt]) => (
+                                <div key={clsName} className="class-bar-row">
+                                  <span className="class-bar-name">{clsName.replace(' graphs', '')}</span>
+                                  <div className="class-bar-track">
+                                    <div className="class-bar-fill" style={{ width: `${(cnt / maxClassCnt) * 100}%` }} />
+                                  </div>
+                                  <span className="class-bar-cnt">{cnt}</span>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      )
+                    }
+                  ]}
+                  columns={3}
+                  rowHeight={144}
+                  gap={12}
+                  radius={14}
+                  theme="dark"
+                  glowColor="#e5e7eb"
+                  enableTilt={true}
+                  enableMagnetism={true}
+                  enableSpotlight={true}
+                  enableBorderGlow={true}
+                  clickEffect={true}
+                  enableStars={false}
+                  textAutoHide={false}
+                />
               </div>
 
               <div className="live-thought-box">
@@ -1155,9 +1236,18 @@ export default function App() {
                 </div>
                 <div className="live-thought-text">{s.current_thought}</div>
                 {s.current_latex && s.status === 'running' && (
-                  <div className="formula-card" style={{ marginTop: 8 }}>
+                  <GlassSurface
+                    width="100%"
+                    height="auto"
+                    borderRadius={14}
+                    distortionScale={-80}
+                    displace={0.22}
+                    backgroundOpacity={0.05}
+                    className="live-glass-formula"
+                    style={{ minHeight: 68, marginTop: 10 }}
+                  >
                     <KatexBlock tex={s.current_latex} />
-                  </div>
+                  </GlassSurface>
                 )}
                 {(s.thought_log || []).length > 0 && (
                   <div className="thought-log-list">
@@ -1250,7 +1340,12 @@ export default function App() {
                     const isPinned = pinnedHashes.includes(pinKey);
                     const cleanLatex = String(item.latex || '').replace(/^\\text\{[^}]+\}:\\;\s*/, '');
                     return (
-                      <div key={`${item.id || idx}-${idx}`} className={`disc-card ${isPinned ? 'disc-card--pinned' : ''}`}>
+                      <MagneticSurface
+                        key={`${item.id || idx}-${idx}`}
+                        className={`disc-card ${isPinned ? 'disc-card--pinned' : ''}`}
+                        magnet={4}
+                        tilt={2.8}
+                      >
                         <div className="disc-card__head">
                           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                             <StatusBadge status={badgeKey} />
@@ -1326,7 +1421,7 @@ export default function App() {
                             Inspect in Chat
                           </button>
                         </div>
-                      </div>
+                      </MagneticSurface>
                     );
                   })
                 )}
@@ -1362,7 +1457,7 @@ export default function App() {
               </div>
             </div>
 
-            <div className="master-discovery-bar">
+            <MagneticSurface className="master-discovery-bar" magnet={3.5} tilt={1.8}>
               <div>
                 <div className="master-discovery-title">Autonomous Discovery Sessions</div>
                 <div className="muted-sm">
@@ -1406,12 +1501,12 @@ export default function App() {
                   Start 6h Overnight
                 </button>
               </div>
-            </div>
+            </MagneticSurface>
 
             {discoverySessions.length > 0 && (
               <div className="master-sessions-list">
                 {discoverySessions.map(s => (
-                  <div key={s.id} className="master-session-row">
+                  <MagneticSurface key={s.id} className="master-session-row" magnet={3.5} tilt={1.8}>
                     <div className="disc-session-card__left">
                       <div className="disc-session-card__title">
                         <span className={`dot ${s.status === 'running' ? 'dot--pulse' : 'dot--idle'}`} />
@@ -1441,19 +1536,28 @@ export default function App() {
                         </button>
                       )}
                     </div>
-                  </div>
+                  </MagneticSurface>
                 ))}
               </div>
             )}
 
-            <div className="kpi-grid">
-              {discoveryKPIs.map(kpi => (
-                <div key={kpi.label} className="kpi-card">
-                  <div className="kpi-label">{kpi.label}</div>
-                  <div className="kpi-value">{kpi.title}</div>
-                  <div className="kpi-desc">{kpi.description}</div>
-                </div>
-              ))}
+            <div className="bento-kpis">
+              <MagicBento
+                items={discoveryKPIs}
+                columns={4}
+                rowHeight={136}
+                gap={12}
+                radius={14}
+                theme="dark"
+                glowColor="#e5e7eb"
+                enableTilt={true}
+                enableMagnetism={true}
+                enableSpotlight={true}
+                enableBorderGlow={true}
+                clickEffect={true}
+                enableStars={false}
+                textAutoHide={false}
+              />
             </div>
 
             {flatDiscoveries.length > 0 && (
@@ -1461,7 +1565,7 @@ export default function App() {
                 <h3 className="section-subhead">Verified Library</h3>
                 <div className="disc-grid">
                   {flatDiscoveries.map((item, idx) => (
-                    <div key={`${item.ast_hash || idx}-${idx}`} className="disc-card">
+                    <MagneticSurface key={`${item.ast_hash || idx}-${idx}`} className="disc-card" magnet={4} tilt={2.6}>
                       <div className="disc-card__head">
                         <StatusBadge status={item.kind === 'created_and_proved' ? 'proved' : item.kind} />
                         <span className="muted-sm">{HUMAN_CLASS[item.graph_class] || 'Connected graphs'}</span>
@@ -1474,7 +1578,7 @@ export default function App() {
                           className="ce-image"
                         />
                       )}
-                    </div>
+                    </MagneticSurface>
                   ))}
                 </div>
               </>

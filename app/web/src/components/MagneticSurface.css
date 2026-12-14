@@ -1,0 +1,66 @@
+.magnetic-surface {
+  --ms-tx: 0px;
+  --ms-ty: 0px;
+  --ms-rx: 0deg;
+  --ms-ry: 0deg;
+  --ms-scale: 1;
+  --ms-alpha: 0;
+  --ms-x: 50%;
+  --ms-y: 50%;
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  transform: perspective(900px)
+    translate3d(var(--ms-tx), var(--ms-ty), 0)
+    rotateX(var(--ms-rx))
+    rotateY(var(--ms-ry))
+    scale(var(--ms-scale));
+  transform-style: preserve-3d;
+  will-change: transform;
+}
+
+.magnetic-surface--clickable {
+  cursor: pointer;
+}
+
+.magnetic-surface > *:not(.magnetic-surface__fx) {
+  position: relative;
+  z-index: 1;
+}
+
+.magnetic-surface__fx {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: 0;
+  opacity: var(--ms-alpha);
+  transition: opacity 220ms ease;
+}
+
+.magnetic-surface__spot {
+  background: radial-gradient(
+    260px circle at var(--ms-x) var(--ms-y),
+    rgba(229, 231, 235, 0.085) 0%,
+    rgba(229, 231, 235, 0.025) 45%,
+    transparent 74%
+  );
+}
+
+.magnetic-surface__border {
+  padding: 1px;
+  background: radial-gradient(
+    220px circle at var(--ms-x) var(--ms-y),
+    rgba(229, 231, 235, 0.28) 0%,
+    rgba(229, 231, 235, 0.08) 46%,
+    transparent 74%
+  );
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+}

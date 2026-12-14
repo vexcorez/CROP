@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -282,6 +284,8 @@ class CERefuter:
         exclude_graph6: Sequence[str] = (),
         max_generations: int | None = None,
         on_progress: Callable[[dict[str, Any]], None] | None = None,
+        deadline: float | None = None,
+        stop_event: threading.Event | None = None,
     ) -> RefuteResult:
         """Search for a verified counterexample across node_schedule."""
         has_t2 = uses_tier2(spec)
@@ -290,6 +294,10 @@ class CERefuter:
         total_gens_used = 0
 
         for n in node_schedule:
+            if (stop_event is not None and stop_event.is_set()) or (
+                deadline is not None and time.perf_counter() >= deadline
+            ):
+                break
             if has_t2 and n > self.max_tier2_nodes:
                 continue
             if spec.graph_class == "CLASS_CUBIC" and (n < 4 or n % 2 != 0):
@@ -297,6 +305,10 @@ class CERefuter:
 
             p_mat = self._initial_prob_matrix(spec, n)
             for gen_idx in range(gens):
+                if (stop_event is not None and stop_event.is_set()) or (
+                    deadline is not None and time.perf_counter() >= deadline
+                ):
+                    return RefuteResult(refuted=False, generations_used=total_gens_used)
                 total_gens_used += 1
                 if gen_idx == 0:
                     n_explore = max(4, self.population_size // 5)

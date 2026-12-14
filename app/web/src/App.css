@@ -1,5 +1,6 @@
 :root {
   color-scheme: dark;
+  --crop-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   --bg-canvas: #141517;
   --bg-sidebar: #101113;
   --bg-card: linear-gradient(180deg, #1c1e22 0%, #16171a 100%);
@@ -7,6 +8,42 @@
   --accent-silver: #e5e7eb;
   --text-main: #f3f4f6;
   --text-muted: #8b919b;
+}
+
+@supports (transition-timing-function: linear(0, 1)) {
+  :root {
+    --crop-spring: linear(
+      0,
+      0.0603,
+      0.2033,
+      0.3821,
+      0.5633,
+      0.7258,
+      0.8584,
+      0.9574,
+      1.0242,
+      1.0634,
+      1.0809,
+      1.0828,
+      1.0747,
+      1.0613,
+      1.046,
+      1.0313,
+      1.0186,
+      1.0085,
+      1.0012,
+      0.9965,
+      0.994,
+      0.9931,
+      0.9933,
+      0.9941,
+      0.9953,
+      0.9966,
+      0.9978,
+      0.9988,
+      1
+    );
+  }
 }
 
 * {
@@ -254,11 +291,9 @@ body,
 }
 
 .hero-emblem {
-  width: 72px;
-  height: 72px;
-  border-radius: 16px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: linear-gradient(180deg, #25282e 0%, #17191c 100%);
+  width: 76px;
+  height: 76px;
+  border-radius: 22px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -269,6 +304,7 @@ body,
   width: 44px;
   height: 44px;
   object-fit: contain;
+  pointer-events: none;
 }
 
 .hero-title {
@@ -1222,4 +1258,73 @@ body,
 
 .disc-card--pinned {
   border-color: rgba(255, 255, 255, 0.28);
+}
+
+.new-chat-btn,
+.nav-item,
+.session-pill-row,
+.filter-pill,
+.run-btn,
+.primary-btn,
+.ghost-action-btn,
+.pin-btn {
+  transition:
+    transform 420ms var(--crop-spring),
+    background 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    box-shadow 180ms ease;
+}
+
+.run-btn:hover,
+.primary-btn:hover,
+.ghost-action-btn:hover,
+.new-chat-btn:hover,
+.filter-pill:hover,
+.nav-item:hover,
+.session-pill-row:hover,
+.pin-btn:hover {
+  transform: translateY(-1.5px) scale(1.02);
+}
+
+.run-btn:active,
+.primary-btn:active,
+.ghost-action-btn:active,
+.new-chat-btn:active,
+.filter-pill:active,
+.nav-item:active,
+.session-pill-row:active,
+.pin-btn:active {
+  transform: scale(0.95);
+}
+
+.bento-kpi-inner {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 100%;
+  width: 100%;
+  padding: 2px;
+  border-radius: 10px;
+}
+
+.bento-kpi-inner.is-selected .kpi-label {
+  color: #f3f4f6;
+}
+
+.bento-analytics-inner {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 100%;
+  width: 100%;
+  gap: 8px;
+}
+
+.live-glass-formula .glass-surface__content {
+  padding: 10px 16px;
+}
+
+.live-glass-formula .katex-render {
+  width: 100%;
 }
