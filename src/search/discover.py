@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -38,6 +40,15 @@ from src.search.extremal_opt import ExtremalOptimizer
 from src.search.mcts_prover import MCTSProver
 from src.utils.telemetry import strip_compiled_prefix
 
+try:
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
+except ImportError:  # pragma: no cover - optional fallback
+    Console = None  # type: ignore[assignment]
+    Panel = None  # type: ignore[assignment]
+    Table = None  # type: ignore[assignment]
+
 _DEFAULT_DISCOVERY_CLASSES: tuple[str, ...] = (
     "CLASS_CONN",
     "CLASS_TREE",
@@ -46,6 +57,51 @@ _DEFAULT_DISCOVERY_CLASSES: tuple[str, ...] = (
     "CLASS_PLANAR",
     "CLASS_TRIFREE",
 )
+
+
+def _pretty_math_from_latex(tex: str) -> str:
+    """Convert LaTeX inequality string into clean readable Unicode for terminal logs."""
+    s = tex
+    s = s.replace(r"\text{connected}:\;", "connected: ")
+    s = s.replace(r"\text{tree}:\;", "tree: ")
+    s = s.replace(r"\text{bipartite}:\;", "bipartite: ")
+    s = s.replace(r"\text{cubic}:\;", "cubic: ")
+    s = s.replace(r"\text{planar}:\;", "planar: ")
+    s = s.replace(r"\text{triangle-free}:\;", "triangle-free: ")
+    for src, dst in (
+        (r"\lambda_1", "λ₁"),
+        (r"\lambda_2", "λ₂"),
+        (r"\lambda_n", "λₙ"),
+        (r"\mu_2", "μ₂"),
+        (r"\mu_n", "μₙ"),
+        (r"\bar{d}", "d̄"),
+        (r"\Delta", "Δ"),
+        (r"\delta", "δ"),
+        (r"\alpha", "α"),
+        (r"\omega", "ω"),
+        (r"\chi", "χ"),
+        (r"\gamma", "γ"),
+        (r"\nu", "ν"),
+        (r"\le", "≤"),
+        (r"\ge", "≥"),
+        (r"\cdot", "·"),
+        (r"\sqrt", "√"),
+        (r"\left|", "|"),
+        (r"\right|", "|"),
+        (r"\min", "min"),
+        (r"\max", "max"),
+    ):
+        s = s.replace(src, dst)
+    return " ".join(s.split())
+
+
+def _fmt_duration(sec: float) -> str:
+    total = max(0, int(sec))
+    hrs, rem = divmod(total, 3600)
+    mins, secs = divmod(rem, 60)
+    if hrs > 0:
+        return f"{hrs}h {mins:02d}m {secs:02d}s"
+    return f"{mins:02d}m {secs:02d}s"
 
 
 def _load_seen_hashes(discoveries_dir: Path) -> set[str]:
@@ -145,11 +201,9 @@ def _score_discovery(
         base = 65.0 + 7.5 * proof_steps if proof_steps >= 2 else 36.0
         return round(float(np.clip(base + class_bonus - comp_pen, 5.0, 99.0)), 2)
     if status == "disproved_cerl":
-        # Passed 64-graph battery and was only broken by deeper evolution -> high-value counterexample
         return round(float(np.clip(76.0 + 2.2 * ce_nodes + class_bonus - comp_pen, 15.0, 99.0)), 2)
     if status == "disproved_screen":
         return round(float(np.clip(28.0 - 0.6 * screen_violations - 0.5 * comp_pen, 2.0, 35.0)), 2)
-    # unbroken_extremal
     tightness = max(0.0, 22.0 - 10.0 * abs(best_margin))
     return round(float(np.clip(58.0 + tightness + class_bonus - comp_pen, 15.0, 96.0)), 2)
 
@@ -188,6 +242,9 @@ def run_discovery_loop(
     allow_tier2: bool = False,
     seed: int = 42,
     verbose: bool = True,
+    stop_event: threading.Event | None = None,
+    on_event: Callable[[dict[str, Any]], None] | None = None,
+    use_loaded_model: CROPTransformer | None = None,
 ) -> dict[str, Any]:
     """Continuously propose, screen, prove/refute, score, and log discoveries into a master AI-ready dossier."""
     t0 = time.perf_counter()
@@ -197,7 +254,11 @@ def run_discovery_loop(
     master_log_path = disc_dir / "discoveries_master_log.jsonl"
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    math_model = _load_optional_math_model(weights_path, model_config_path, device)
+    math_model = (
+        use_loaded_model
+        if use_loaded_model is not None
+        else _load_optional_math_model(weights_path, model_config_path, device)
+    )
     lemma_bank = LemmaBank()
     lemma_bank.load_discoveries_dir(disc_dir)
     seen = _load_seen_hashes(disc_dir)
@@ -221,14 +282,38 @@ def run_discovery_loop(
         "disproved_cerl": 0,
         "open_created": 0,
         "lemmas_promoted": 0,
+        "lemma_bank_size": len(lemma_bank),
         "mode": mode,
     }
     master_records: list[dict[str, Any]] = []
     cls_list = tuple(graph_classes) or _DEFAULT_DISCOVERY_CLASSES
     stamp = int(time.time())
 
+    console = Console() if (verbose and Console is not None) else None
+    if console is not None and Panel is not None:
+        brain_txt = "20M Math Brain + Kernel" if math_model is not None else "Exact Symbolic Kernel"
+        console.print(
+            Panel.fit(
+                f"[bold white]CROP Autonomous Discovery[/bold white]\n"
+                f"Mode: [cyan]{mode}[/cyan]  |  Budget: [cyan]{minutes:g} min[/cyan]  |  "
+                f"Engine: [green]{brain_txt}[/green] ({device})\n"
+                f"LemmaBank: [yellow]{len(lemma_bank)}[/yellow] verified lemmas  |  "
+                f"Known hashes: [dim]{len(seen)}[/dim]",
+                border_style="bright_black",
+            )
+        )
+
+    def _emit(ev: dict[str, Any]) -> None:
+        if on_event is not None:
+            on_event(ev)
+
+    def _should_stop() -> bool:
+        return bool(stop_event is not None and stop_event.is_set())
+
     try:
         while True:
+            if _should_stop():
+                break
             if max_candidates > 0 and stats["candidates_tested"] >= max_candidates:
                 break
             if time.perf_counter() >= deadline and stats["candidates_tested"] > 0:
@@ -264,6 +349,19 @@ def run_discovery_loop(
             stats["candidates_tested"] += 1
             cid = f"disc_{stamp}_{stats['candidates_tested']:04d}"
             base = _base_record(spec, cid)
+            pretty_stmt = _pretty_math_from_latex(base["latex"])
+            elapsed_now = time.perf_counter() - t0
+            rate = (stats["candidates_tested"] / max(elapsed_now / 60.0, 1e-3))
+
+            _emit(
+                {
+                    "stage": "thinking",
+                    "thought": f"Screening {base['graph_class_human']} candidate #{stats['candidates_tested']} on 64 graphs...",
+                    "latex": base["latex"],
+                    "stats": dict(stats),
+                }
+            )
+
             trace: list[str] = [
                 f"Proposed {tier_choice} conjecture (AST complexity={base['ast_complexity']}) for {base['graph_class_human']}",
                 "Passed simplicity & uniqueness gate",
@@ -318,16 +416,34 @@ def run_discovery_loop(
                     _append_jsonl(master_log_path, master_row)
                     master_records.append(master_row)
                     stats["disproved"] += 1
-                    if verbose:
+                    stats["lemma_bank_size"] = len(lemma_bank)
+                    _emit({"stage": "discovered", "record": master_row, "stats": dict(stats)})
+                    if console is not None:
+                        console.print(
+                            f"[dim]#{stats['candidates_tested']:04d} | {_fmt_duration(elapsed_now)} | {rate:.1f}/m[/dim] "
+                            f"[red]DISPROVED (screen)[/red] [dim]score={score:>5.1f}[/dim]  {pretty_stmt}  "
+                            f"[dim]({verdict.graph6}, n={g0.number_of_nodes()})[/dim]"
+                        )
+                    elif verbose:
                         print(f"[{cid}] DISPROVED (screen, score={score}) {cls_name}: {base['latex']}")
                     if cooldown_ms > 0:
                         time.sleep(cooldown_ms / 1000.0)
                     continue
 
             trace.append("Passed 64-graph canonical battery (0/64 violations)")
+            if _should_stop():
+                break
 
             # 2. Symbolic proof search via PUCT MCTS + LemmaBank
             if spec.relation in {"LEQ", "LT"}:
+                _emit(
+                    {
+                        "stage": "thinking",
+                        "thought": f"Passed 64-graph screen! Searching symbolic proof via MCTS ({simulations} sims)...",
+                        "latex": base["latex"],
+                        "stats": dict(stats),
+                    }
+                )
                 proof_res = prover.prove(spec, simulations=simulations)
                 if proof_res.proved:
                     env = ProofEnv(spec)
@@ -372,13 +488,32 @@ def run_discovery_loop(
                         _append_jsonl(master_log_path, master_row)
                         master_records.append(master_row)
                         stats["proved"] += 1
-                        if verbose:
+                        stats["lemma_bank_size"] = len(lemma_bank)
+                        _emit({"stage": "discovered", "record": master_row, "stats": dict(stats)})
+                        if console is not None:
+                            promo_tag = " [yellow]+LEMMA[/yellow]" if promoted else ""
+                            console.print(
+                                f"[dim]#{stats['candidates_tested']:04d} | {_fmt_duration(elapsed_now)} | {rate:.1f}/m[/dim] "
+                                f"[green bold]PROVED ({len(proof_res.tactics)} steps)[/green bold]{promo_tag} "
+                                f"[cyan]score={score:>5.1f}[/cyan]  {pretty_stmt}"
+                            )
+                        elif verbose:
                             print(f"[{cid}] PROVED (score={score}, {len(proof_res.tactics)} steps) {cls_name}: {base['latex']}")
                         if cooldown_ms > 0:
                             time.sleep(cooldown_ms / 1000.0)
                         continue
 
+            if _should_stop():
+                break
             trace.append("MCTS did not close proof; launching CE-RL counterexample evolution (n=4..10)")
+            _emit(
+                {
+                    "stage": "thinking",
+                    "thought": "Unclosed in MCTS — evolving counterexamples via CE-RL (4 to 10 vertices)...",
+                    "latex": base["latex"],
+                    "stats": dict(stats),
+                }
+            )
 
             # 3. Cross-Entropy RL counterexample hunt
             ref_res = refuter.refute(spec, node_schedule=(4, 6, 8, 10), max_generations=ce_generations)
@@ -425,13 +560,32 @@ def run_discovery_loop(
                 master_records.append(master_row)
                 stats["disproved"] += 1
                 stats["disproved_cerl"] += 1
-                if verbose:
+                stats["lemma_bank_size"] = len(lemma_bank)
+                _emit({"stage": "discovered", "record": master_row, "stats": dict(stats)})
+                if console is not None:
+                    console.print(
+                        f"[dim]#{stats['candidates_tested']:04d} | {_fmt_duration(elapsed_now)} | {rate:.1f}/m[/dim] "
+                        f"[magenta bold]HIDDEN CE (n={n_ce})[/magenta bold] [cyan]score={score:>5.1f}[/cyan]  "
+                        f"{pretty_stmt}  [dim]({ref_res.audit_verdict.graph6})[/dim]"
+                    )
+                elif verbose:
                     print(f"[{cid}] DISPROVED (CE-RL n={n_ce}, score={score}) {cls_name}: {base['latex']}")
                 if cooldown_ms > 0:
                     time.sleep(cooldown_ms / 1000.0)
                 continue
 
+            if _should_stop():
+                break
+
             # 4. Extremal witness + open candidate log
+            _emit(
+                {
+                    "stage": "thinking",
+                    "thought": "Survived CE-RL — running extremal sharpness & spectral saliency probe...",
+                    "latex": base["latex"],
+                    "stats": dict(stats),
+                }
+            )
             ext_res = ext_opt.optimize(spec, order=6)
             top0 = ext_res.top_graphs[0] if ext_res.top_graphs else {}
             saliency_human = [_HUMAN_INV_NAME.get(k, k) for k, _ in ext_res.saliency_ranking[:3]]
@@ -441,9 +595,7 @@ def run_discovery_loop(
                 graph_class=spec.graph_class,
                 best_margin=ext_res.best_margin,
             )
-            trace.append(
-                f"Survived CE-RL search; extremal probe best margin = {ext_res.best_margin:.4f}"
-            )
+            trace.append(f"Survived CE-RL search; extremal probe best margin = {ext_res.best_margin:.4f}")
             _append_jsonl(
                 disc_dir / "extremal.jsonl",
                 {
@@ -471,7 +623,15 @@ def run_discovery_loop(
             _append_jsonl(master_log_path, master_row)
             master_records.append(master_row)
             stats["open_created"] += 1
-            if verbose:
+            stats["lemma_bank_size"] = len(lemma_bank)
+            _emit({"stage": "discovered", "record": master_row, "stats": dict(stats)})
+            if console is not None:
+                console.print(
+                    f"[dim]#{stats['candidates_tested']:04d} | {_fmt_duration(elapsed_now)} | {rate:.1f}/m[/dim] "
+                    f"[yellow]OPEN/EXTREMAL[/yellow] [cyan]score={score:>5.1f}[/cyan]  {pretty_stmt}  "
+                    f"[dim](gap={ext_res.best_margin:.4f})[/dim]"
+                )
+            elif verbose:
                 print(
                     f"[{cid}] OPEN/EXTREMAL (score={score}, margin={ext_res.best_margin:.4f}) "
                     f"{cls_name}: {base['latex']}"
@@ -491,4 +651,31 @@ def run_discovery_loop(
     report_path = _write_report(disc_dir, master_records, stats, device)
     stats["master_log_path"] = str(master_log_path)
     stats["report_path"] = str(report_path)
+
+    if console is not None and Table is not None and master_records:
+        top10 = sorted(master_records, key=lambda r: float(r.get("interestingness_score", 0.0)), reverse=True)[:10]
+        tbl = Table(title=f"Top Noteworthy Discoveries ({_fmt_duration(stats['elapsed_sec'])})", border_style="bright_black")
+        tbl.add_column("#", justify="right", style="dim")
+        tbl.add_column("Score", justify="right", style="cyan")
+        tbl.add_column("Outcome", style="bold")
+        tbl.add_column("Class", style="dim")
+        tbl.add_column("Mathematical Statement")
+        for idx, rec in enumerate(top10, 1):
+            st_lbl = {
+                "proved": "[green]PROVED[/green]",
+                "disproved_cerl": "[magenta]HIDDEN CE[/magenta]",
+                "unbroken_extremal": "[yellow]OPEN[/yellow]",
+                "disproved_screen": "[red]DISPROVED[/red]",
+            }.get(rec["status"], rec["status"])
+            tbl.add_row(
+                str(idx),
+                f"{rec['interestingness_score']:.1f}",
+                st_lbl,
+                rec.get("graph_class_human", rec["graph_class"]),
+                _pretty_math_from_latex(rec["latex"]),
+            )
+        console.print()
+        console.print(tbl)
+        console.print(f"[dim]Master Log: {master_log_path}  |  AI Report: {report_path}[/dim]")
+
     return stats

@@ -29,6 +29,7 @@ const GRAPH_SOURCES = [
 ];
 
 const CROP_COMMANDS = [
+  { key: 'discovery', name: '/discovery', description: 'Start a timed discovery session (e.g. /discovery 30m or /discovery 6h)' },
   { key: 'plot', name: '/plot', description: 'Plot a 2D mathematical function interactively' },
   { key: 'prove', name: '/prove', description: 'Search for a verified step-by-step proof' },
   { key: 'disprove', name: '/disprove', description: 'Search for an exact counterexample' },
@@ -85,6 +86,32 @@ function buildLatexDocument(msg) {
     .join('\n\n');
 }
 
+function fmtClock(sec) {
+  const s = Math.max(0, Math.floor(Number(sec || 0)));
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  if (h > 0) return `${h}h ${String(m).padStart(2, '0')}m ${String(r).padStart(2, '0')}s`;
+  return `${m}m ${String(r).padStart(2, '0')}s`;
+}
+
+function parseDiscoveryCommand(raw) {
+  const low = raw.trim().toLowerCase();
+  if (!/^\/discover(?:y)?\b/.test(low)) return null;
+  let minutes = 30;
+  const mDur = low.match(/(\d+(?:\.\d+)?)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs)?\b/);
+  if (mDur) {
+    const val = parseFloat(mDur[1]);
+    const unit = mDur[2] || 'm';
+    if (unit.startsWith('h')) minutes = val * 60;
+    else if (unit.startsWith('s')) minutes = Math.max(0.25, val / 60);
+    else minutes = val;
+  }
+  const mode = low.includes('clean') ? 'clean' : low.includes('frontier') ? 'frontier' : 'mixed';
+  const allow_tier2 = low.includes('tier2') || low.includes('np');
+  return { minutes, mode, allow_tier2 };
+}
+
 function StatusBadge({ status }) {
   if (!status || status === 'chat' || status === 'concept') return null;
   const map = {
@@ -123,6 +150,11 @@ export default function App() {
   const [setupErr, setSetupErr] = useState('');
   const [discFilter, setDiscFilter] = useState('all');
   const [copiedId, setCopiedId] = useState(null);
+  const [discoverySessions, setDiscoverySessions] = useState([]);
+  const [activeSessionId, setActiveSessionId] = useState(null);
+  const [activeSessionData, setActiveSessionData] = useState(null);
+  const [sessionFilter, setSessionFilter] = useState('all');
+  const [sessionSort, setSessionSort] = useState('newest');
 
   const copyLatexFor = async msg => {
     const tex = buildLatexDocument(msg);
@@ -170,9 +202,82 @@ export default function App() {
     }
   };
 
+  const refreshDiscoverySessions = async () => {
+    try {
+      const res = await fetch('/api/discovery/sessions');
+      if (res.ok) {
+        const data = await res.json();
+        setDiscoverySessions(data.sessions || []);
+      }
+      if (activeSessionId) {
+        const sRes = await fetch(`/api/discovery/session?id=${encodeURIComponent(activeSessionId)}`);
+        if (sRes.ok) setActiveSessionData(await sRes.json());
+      }
+    } catch {
+      // ignore offline poll
+    }
+  };
+
   useEffect(() => {
     refreshBackend();
+    refreshDiscoverySessions();
   }, []);
+
+  const hasRunningDiscovery = useMemo(
+    () => discoverySessions.some(s => s.status === 'running'),
+    [discoverySessions]
+  );
+
+  useEffect(() => {
+    if (!hasRunningDiscovery && nav !== 'discovery-session') return undefined;
+    const timer = setInterval(() => {
+      refreshDiscoverySessions();
+      if (hasRunningDiscovery) refreshBackend();
+    }, 1500);
+    return () => clearInterval(timer);
+  }, [hasRunningDiscovery, nav, activeSessionId]);
+
+  const openDiscoverySession = async sid => {
+    setActiveSessionId(sid);
+    setNav('discovery-session');
+    try {
+      const res = await fetch(`/api/discovery/session?id=${encodeURIComponent(sid)}`);
+      if (res.ok) setActiveSessionData(await res.json());
+    } catch {
+      // ignore
+    }
+  };
+
+  const startDiscoverySession = async ({ minutes = 30, mode = 'mixed', allow_tier2 = false } = {}) => {
+    const res = await fetch('/api/discovery/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ minutes, mode, allow_tier2 })
+    });
+    const snap = await res.json();
+    if (!res.ok) throw new Error(snap.error || 'Could not start discovery session');
+    setDiscoverySessions(prev => [snap, ...prev.filter(x => x.id !== snap.id)]);
+    setActiveSessionId(snap.id);
+    setActiveSessionData(snap);
+    return snap;
+  };
+
+  const stopDiscoverySession = async sid => {
+    try {
+      const res = await fetch('/api/discovery/stop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ session_id: sid })
+      });
+      if (res.ok) {
+        const snap = await res.json();
+        setDiscoverySessions(prev => prev.map(s => (s.id === sid ? snap : s)));
+        if (activeSessionId === sid) setActiveSessionData(snap);
+      }
+    } catch {
+      // ignore
+    }
+  };
 
   useEffect(() => {
     try {
@@ -200,6 +305,60 @@ export default function App() {
   const askQuestion = async (text, { model, effort } = {}) => {
     const q = (text || '').trim();
     if (!q || busy) return;
+
+    const discCmd = parseDiscoveryCommand(q);
+    if (discCmd) {
+      setNav('chat');
+      const msgUser = { id: `${Date.now()}-u`, role: 'user', text: q };
+      let targetId = activeChatId;
+      try {
+        const snap = await startDiscoverySession(discCmd);
+        const msgAi = {
+          id: `${Date.now()}-a`,
+          role: 'assistant',
+          loading: false,
+          status: 'conjectures',
+          discoverySessionId: snap.id,
+          explanation: `Started **${snap.title}** (${snap.mode} mode). CROP is mining, proving, and refuting conjectures in the background—click into the session anytime to inspect live math, proofs, and counterexamples.`,
+          thought_steps: [
+            `Allotted time: ${snap.minutes_allotted} min`,
+            `Mode: ${snap.mode}`,
+            'Background discovery worker started cleanly'
+          ],
+          elapsed_sec: 0.1
+        };
+        if (!targetId) {
+          targetId = `chat-${Date.now()}`;
+          setChats(prev => [{ id: targetId, title: q.slice(0, 42), messages: [msgUser, msgAi] }, ...prev]);
+          setActiveChatId(targetId);
+        } else {
+          setChats(prev =>
+            prev.map(c => (c.id === targetId ? { ...c, messages: [...c.messages, msgUser, msgAi] } : c))
+          );
+        }
+      } catch (err) {
+        const msgErr = {
+          id: `${Date.now()}-a`,
+          role: 'assistant',
+          loading: false,
+          status: 'error',
+          explanation: err.message || 'Could not start discovery session.',
+          thought_steps: ['Discovery launch failed'],
+          elapsed_sec: 0.0
+        };
+        if (!targetId) {
+          targetId = `chat-${Date.now()}`;
+          setChats(prev => [{ id: targetId, title: q.slice(0, 42), messages: [msgUser, msgErr] }, ...prev]);
+          setActiveChatId(targetId);
+        } else {
+          setChats(prev =>
+            prev.map(c => (c.id === targetId ? { ...c, messages: [...c.messages, msgUser, msgErr] } : c))
+          );
+        }
+      }
+      return;
+    }
+
     setNav('chat');
     setBusy(true);
 
@@ -461,6 +620,26 @@ export default function App() {
         </div>
 
         <div className="sidebar-history">
+          {discoverySessions.length > 0 && (
+            <div className="sidebar-sessions">
+              <div className="history-label">DISCOVERY SESSIONS</div>
+              {discoverySessions.map(s => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className={`session-pill-row ${s.id === activeSessionId && nav === 'discovery-session' ? 'is-active' : ''}`}
+                  onClick={() => openDiscoverySession(s.id)}
+                >
+                  <span className={`dot ${s.status === 'running' ? 'dot--pulse' : 'dot--idle'}`} />
+                  <span className="session-pill-title">{s.title}</span>
+                  <span className="session-pill-meta">
+                    {fmtClock(s.elapsed_sec)} · {s.stats?.candidates_tested || 0}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
           <div className="history-label">RECENT</div>
           {chats.length === 0 ? (
             <div className="history-empty">No recent chats</div>
@@ -578,6 +757,51 @@ export default function App() {
 
                               <RichMathText text={msg.explanation} />
 
+                              {msg.discoverySessionId && (() => {
+                                const sess = discoverySessions.find(s => s.id === msg.discoverySessionId);
+                                return (
+                                  <div className="disc-session-card">
+                                    <div className="disc-session-card__left">
+                                      <div className="disc-session-card__title">
+                                        <span className={`dot ${sess?.status === 'running' ? 'dot--pulse' : 'dot--idle'}`} />
+                                        <span>{sess?.title || 'Discovery Session'}</span>
+                                        <span className="muted-sm">({sess?.status || 'running'})</span>
+                                      </div>
+                                      <div className="disc-session-card__stats">
+                                        {sess ? (
+                                          <>
+                                            <span>Elapsed: {fmtClock(sess.elapsed_sec)}</span>
+                                            <span>· Tested: {sess.stats?.candidates_tested || 0}</span>
+                                            <span>· Proved: {sess.stats?.proved || 0}</span>
+                                            <span>· Disproved: {sess.stats?.disproved || 0}</span>
+                                          </>
+                                        ) : (
+                                          <span>Background session active</span>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <div className="disc-session-card__actions">
+                                      <button
+                                        type="button"
+                                        className="run-btn"
+                                        onClick={() => openDiscoverySession(msg.discoverySessionId)}
+                                      >
+                                        Open Live Session
+                                      </button>
+                                      {sess?.status === 'running' && (
+                                        <button
+                                          type="button"
+                                          className="ghost-action-btn"
+                                          onClick={() => stopDiscoverySession(msg.discoverySessionId)}
+                                        >
+                                          Stop
+                                        </button>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
+
                               <InlineWidgets widgets={msg.widgets} onAsk={askQuestion} />
 
                               {msg.try_prompt && (
@@ -687,12 +911,227 @@ export default function App() {
           </div>
         )}
 
+        {nav === 'discovery-session' && activeSessionData && (() => {
+          const s = activeSessionData;
+          const rawList = s.discoveries || [];
+          const filtered = rawList.filter(item => {
+            if (sessionFilter === 'proved') return item.status === 'proved';
+            if (sessionFilter === 'disproved') return item.status === 'disproved_screen' || item.status === 'disproved_cerl';
+            if (sessionFilter === 'open') return item.status === 'unbroken_extremal';
+            if (sessionFilter === 'promoted') return Boolean(item.proof?.promoted_to_lemma_bank);
+            return true;
+          });
+          const displayed =
+            sessionSort === 'score'
+              ? [...filtered].sort((a, b) => (b.interestingness_score || 0) - (a.interestingness_score || 0))
+              : filtered;
+
+          return (
+            <div className="panel-scroll">
+              <div className="panel-head">
+                <div>
+                  <div className="session-crumb-row">
+                    <button type="button" className="ghost-action-btn" onClick={() => setNav('chat')}>
+                      ← Back to Chat
+                    </button>
+                    <span className={`dot ${s.status === 'running' ? 'dot--pulse' : 'dot--idle'}`} />
+                    <span className="muted-sm">{s.status.toUpperCase()} · {s.mode} mode</span>
+                  </div>
+                  <h2>{s.title}</h2>
+                  <p>
+                    Elapsed: <strong>{fmtClock(s.elapsed_sec)}</strong>
+                    {s.status === 'running' && <> · Remaining: <strong>{fmtClock(s.remaining_sec)}</strong></>}
+                    {' '}· LemmaBank: <strong>{s.stats?.lemma_bank_size || 0}</strong>
+                  </p>
+                </div>
+
+                <div className="session-top-actions">
+                  {s.status === 'running' && (
+                    <button type="button" className="ghost-action-btn" onClick={() => stopDiscoverySession(s.id)}>
+                      Stop Session
+                    </button>
+                  )}
+                  <a
+                    href={`/api/discovery/report?id=${encodeURIComponent(s.id)}`}
+                    className="run-btn"
+                    style={{ textDecoration: 'none' }}
+                  >
+                    Download Report (.json)
+                  </a>
+                </div>
+              </div>
+
+              <div className="session-progress-bar">
+                <div className="session-progress-fill" style={{ width: `${Math.min(100, s.progress_pct || 0)}%` }} />
+              </div>
+
+              <div className="kpi-grid">
+                <div className="kpi-card">
+                  <div className="kpi-label">Tested</div>
+                  <div className="kpi-value">{s.stats?.candidates_tested || 0}</div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">Proved</div>
+                  <div className="kpi-value">{s.stats?.proved || 0}</div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">Disproved (Hidden CE)</div>
+                  <div className="kpi-value">
+                    {s.stats?.disproved || 0} <span className="muted-sm">({s.stats?.disproved_cerl || 0})</span>
+                  </div>
+                </div>
+                <div className="kpi-card">
+                  <div className="kpi-label">Open / Lemmas</div>
+                  <div className="kpi-value">
+                    {s.stats?.open_created || 0} <span className="muted-sm">/ +{s.stats?.lemmas_promoted || 0}</span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="live-thought-box">
+                <div className="live-thought-head">
+                  <span className={`dot ${s.status === 'running' ? 'dot--pulse' : 'dot--idle'}`} />
+                  <span>{s.status === 'running' ? 'Thinking Process' : 'Session Summary'}</span>
+                </div>
+                <div className="live-thought-text">{s.current_thought}</div>
+                {s.current_latex && s.status === 'running' && (
+                  <div className="formula-card" style={{ marginTop: 8 }}>
+                    <KatexBlock tex={s.current_latex} />
+                  </div>
+                )}
+              </div>
+
+              <div className="session-controls-row">
+                <div className="filter-pills">
+                  {[
+                    { id: 'all', label: `All (${rawList.length})` },
+                    { id: 'proved', label: 'Proved' },
+                    { id: 'disproved', label: 'Disproved' },
+                    { id: 'open', label: 'Open / Extremal' },
+                    { id: 'promoted', label: 'Promoted Lemmas' }
+                  ].map(f => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      className={`filter-pill ${sessionFilter === f.id ? 'is-active' : ''}`}
+                      onClick={() => setSessionFilter(f.id)}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="filter-pills">
+                  <button
+                    type="button"
+                    className={`filter-pill ${sessionSort === 'newest' ? 'is-active' : ''}`}
+                    onClick={() => setSessionSort('newest')}
+                  >
+                    Newest
+                  </button>
+                  <button
+                    type="button"
+                    className={`filter-pill ${sessionSort === 'score' ? 'is-active' : ''}`}
+                    onClick={() => setSessionSort('score')}
+                  >
+                    Top Score
+                  </button>
+                </div>
+              </div>
+
+              <div className="disc-grid">
+                {displayed.length === 0 ? (
+                  <div className="muted">Waiting for matching discoveries in this session…</div>
+                ) : (
+                  displayed.map((item, idx) => {
+                    const badgeKey =
+                      item.status === 'proved'
+                        ? 'proved'
+                        : item.status === 'unbroken_extremal'
+                          ? 'unbroken'
+                          : 'disproved';
+                    const g6 = item.counterexample?.graph6 || item.extremal?.sharpest_witness_graph6;
+                    return (
+                      <div key={`${item.id || idx}-${idx}`} className="disc-card">
+                        <div className="disc-card__head">
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                            <StatusBadge status={badgeKey} />
+                            <span className="score-badge">Score {item.interestingness_score}</span>
+                          </div>
+                          <span className="muted-sm">{item.graph_class_human || item.graph_class}</span>
+                        </div>
+
+                        {item.latex && <KatexBlock tex={item.latex} />}
+
+                        {g6 && (
+                          <img
+                            src={`/api/graph.png?g6=${encodeURIComponent(g6)}`}
+                            alt={`Graph ${g6}`}
+                            className="ce-image"
+                            style={{ marginTop: 8 }}
+                          />
+                        )}
+
+                        {item.counterexample && (
+                          <div className="muted-sm" style={{ marginTop: 8 }}>
+                            Counterexample: {item.counterexample.num_nodes} vertices, {item.counterexample.num_edges} edges
+                            {item.counterexample.named_graph ? ` (${item.counterexample.named_graph})` : ''}
+                          </div>
+                        )}
+                        {item.proof && (
+                          <div className="muted-sm" style={{ marginTop: 8 }}>
+                            Proved in {item.proof.proved_in_steps} step(s)
+                            {item.proof.promoted_to_lemma_bank ? ' · Promoted to LemmaBank' : ''}
+                          </div>
+                        )}
+                        {item.extremal && (
+                          <div className="muted-sm" style={{ marginTop: 8 }}>
+                            Closest gap: {item.extremal.best_margin}
+                          </div>
+                        )}
+
+                        <details className="tech-details" style={{ marginTop: 10 }}>
+                          <summary>Thinking &amp; Verification Trace</summary>
+                          <div className="tech-details__body">
+                            {(item.pipeline_trace || []).map((step, sIdx) => (
+                              <div key={sIdx}>• {step}</div>
+                            ))}
+                            {(item.proof?.human_steps || []).map((hs, hIdx) => (
+                              <div key={`hs-${hIdx}`} className="muted">{hs}</div>
+                            ))}
+                            {item.counterexample?.margin_50dp && (
+                              <div>50-dp margin: <code>{item.counterexample.margin_50dp}</code></div>
+                            )}
+                          </div>
+                        </details>
+
+                        <div style={{ marginTop: 10, display: 'flex', justifyContent: 'flex-end' }}>
+                          <button
+                            type="button"
+                            className="ghost-action-btn"
+                            onClick={() =>
+                              askQuestion(
+                                `For ${item.graph_class_human || 'connected graphs'}, prove or disprove ${item.latex}`
+                              )
+                            }
+                          >
+                            Inspect in Chat
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
         {nav === 'explore' && (
           <div className="panel-scroll">
             <div className="panel-head">
               <div>
                 <h2>Explore Mathematics &amp; Discoveries</h2>
-                <p>Verified theorems, counterexamples, and ready-to-run problems you can test live in Chat.</p>
+                <p>Manage live discovery sessions, browse verified theorems, or test problems in Chat.</p>
               </div>
               <div className="filter-pills">
                 {[
@@ -714,19 +1153,72 @@ export default function App() {
               </div>
             </div>
 
-            <div className="bento-kpis">
-              <MagicBento
-                items={discoveryKPIs}
-                columns={4}
-                rowHeight={154}
-                gap={12}
-                radius={14}
-                theme="dark"
-                glowColor="#d4d7dc"
-                enableBorderGlow={true}
-                enableSpotlight={true}
-                enableStars={false}
-              />
+            <div className="master-discovery-bar">
+              <div>
+                <div className="master-discovery-title">Autonomous Discovery Sessions</div>
+                <div className="muted-sm">
+                  Start a timed run (or type <code>/discovery 6h</code> in Chat) to mine, prove, and rank conjectures.
+                </div>
+              </div>
+              <div className="session-top-actions">
+                <button
+                  type="button"
+                  className="ghost-action-btn"
+                  onClick={() => startDiscoverySession({ minutes: 15, mode: 'mixed' }).then(s => openDiscoverySession(s.id))}
+                >
+                  Start 15m
+                </button>
+                <button
+                  type="button"
+                  className="run-btn"
+                  onClick={() => startDiscoverySession({ minutes: 360, mode: 'mixed' }).then(s => openDiscoverySession(s.id))}
+                >
+                  Start 6h Overnight
+                </button>
+              </div>
+            </div>
+
+            {discoverySessions.length > 0 && (
+              <div className="master-sessions-list">
+                {discoverySessions.map(s => (
+                  <div key={s.id} className="master-session-row">
+                    <div className="disc-session-card__left">
+                      <div className="disc-session-card__title">
+                        <span className={`dot ${s.status === 'running' ? 'dot--pulse' : 'dot--idle'}`} />
+                        <span>{s.title}</span>
+                        <span className="muted-sm">({s.status} · {s.mode})</span>
+                      </div>
+                      <div className="disc-session-card__stats">
+                        <span>Elapsed: {fmtClock(s.elapsed_sec)}</span>
+                        <span>· Tested: {s.stats?.candidates_tested || 0}</span>
+                        <span>· Proved: {s.stats?.proved || 0}</span>
+                        <span>· Disproved: {s.stats?.disproved || 0}</span>
+                        <span>· Open: {s.stats?.open_created || 0}</span>
+                      </div>
+                    </div>
+                    <div className="disc-session-card__actions">
+                      <button type="button" className="run-btn" onClick={() => openDiscoverySession(s.id)}>
+                        Open
+                      </button>
+                      {s.status === 'running' && (
+                        <button type="button" className="ghost-action-btn" onClick={() => stopDiscoverySession(s.id)}>
+                          Stop
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <div className="kpi-grid">
+              {discoveryKPIs.map(kpi => (
+                <div key={kpi.label} className="kpi-card">
+                  <div className="kpi-label">{kpi.label}</div>
+                  <div className="kpi-value">{kpi.title}</div>
+                  <div className="kpi-desc">{kpi.description}</div>
+                </div>
+              ))}
             </div>
 
             {flatDiscoveries.length > 0 && (

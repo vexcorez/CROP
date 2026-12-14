@@ -229,3 +229,37 @@ def test_crop_ui_console_script_resolves_app_outside_repo(tmp_path: Path) -> Non
     )
     assert "function start_server" in import_proc.stdout
 
+
+def test_discovery_sessions_api(ui_server: tuple[str, object]) -> None:
+    """Verify background /discovery session start, list, detail, report, and stop."""
+    import time
+
+    base_url, _state = ui_server
+    started = _post_json(
+        f"{base_url}/api/discovery/start",
+        {"minutes": 0.5, "mode": "clean", "cooldown_ms": 0},
+    )
+    sid = started["id"]
+    assert started["status"] == "running"
+    assert started["title"]
+
+    with urllib.request.urlopen(f"{base_url}/api/discovery/sessions", timeout=10) as resp:
+        listing = json.loads(resp.read().decode("utf-8"))
+    assert any(s["id"] == sid for s in listing["sessions"])
+
+    time.sleep(0.8)
+
+    with urllib.request.urlopen(f"{base_url}/api/discovery/session?id={sid}", timeout=10) as resp:
+        detail = json.loads(resp.read().decode("utf-8"))
+    assert detail["id"] == sid
+    assert isinstance(detail["discoveries"], list)
+
+    with urllib.request.urlopen(f"{base_url}/api/discovery/report?id={sid}", timeout=10) as resp:
+        report = json.loads(resp.read().decode("utf-8"))
+    assert "top_noteworthy_discoveries" in report
+
+    stopped = _post_json(f"{base_url}/api/discovery/stop", {"session_id": sid})
+    assert stopped["id"] == sid
+    assert stopped["status"] in ("stopped", "stopping", "completed")
+
+

@@ -8,6 +8,7 @@ import math
 import mimetypes
 import re
 import threading
+import time
 import urllib.parse
 import webbrowser
 from collections.abc import Callable
@@ -39,6 +40,7 @@ from src.model.transformer import CROPModelConfig, CROPTransformer
 from src.narrator.model import NarratorConfig, NarratorTransformer
 from src.narrator.translator import NarratorBrain, deterministic_english_to_spec
 from src.narrator.vocab import NarratorTokenizer
+from src.search.discover import run_discovery_loop
 from src.utils.telemetry import strip_compiled_prefix
 
 _EFFORT_BUDGET: dict[str, tuple[int, int]] = {
@@ -82,6 +84,7 @@ class CROPEngineState:
         self.controller_weights_path: str | None = None
         self.chat_weights_path: str | None = None
         self.static_dir = self.repo_root / "app" / "static"
+        self.discovery_manager = DiscoverySessionManager(self)
         if auto_load:
             self.auto_load_defaults()
 
@@ -295,6 +298,186 @@ class CROPEngineState:
             repo_root=self.repo_root,
         )
         return router.handle(raw_q, effort=effort, model_choice=model_choice, history=clean_hist, on_progress=on_progress)
+
+
+class DiscoverySessionManager:
+    """Manages background autonomous discovery sessions with live thinking & telemetry."""
+
+    def __init__(self, engine: CROPEngineState) -> None:
+        self.engine = engine
+        self._lock = threading.Lock()
+        self._sessions: dict[str, dict[str, Any]] = {}
+        self._stops: dict[str, threading.Event] = {}
+
+    @staticmethod
+    def _fmt_label(minutes: float) -> str:
+        if minutes >= 60 and minutes % 60 == 0:
+            return f"{int(minutes // 60)}h"
+        if minutes >= 60:
+            return f"{minutes / 60:.1f}h"
+        return f"{round(minutes)}m"
+
+    def _snapshot(self, s: dict[str, Any], *, include_discoveries: bool = False) -> dict[str, Any]:
+        now = s["ended_at"] or time.time()
+        elapsed = max(0.0, now - s["started_at"])
+        allotted_sec = max(1.0, s["minutes_allotted"] * 60.0)
+        remaining = max(0.0, allotted_sec - elapsed) if s["status"] == "running" else 0.0
+        out = {
+            "id": s["id"],
+            "title": s["title"],
+            "status": s["status"],
+            "mode": s["mode"],
+            "minutes_allotted": s["minutes_allotted"],
+            "elapsed_sec": round(elapsed, 1),
+            "remaining_sec": round(remaining, 1),
+            "progress_pct": round(min(100.0, (elapsed / allotted_sec) * 100.0), 1),
+            "current_thought": s["current_thought"],
+            "current_latex": s["current_latex"],
+            "stats": dict(s["stats"]),
+            "report_path": s.get("report_path"),
+            "error": s.get("error"),
+            "discovery_count": len(s["discoveries"]),
+        }
+        if include_discoveries:
+            out["discoveries"] = list(reversed(s["discoveries"]))
+        return out
+
+    def start_session(
+        self,
+        *,
+        minutes: float = 30.0,
+        mode: str = "mixed",
+        allow_tier2: bool = False,
+        cooldown_ms: int = 15,
+    ) -> dict[str, Any]:
+        minutes_clamped = max(0.25, min(720.0, float(minutes)))
+        mode_clean = mode if mode in {"clean", "frontier", "mixed", "raw"} else "mixed"
+        sid = f"disc-{int(time.time() * 1000)}"
+        stop_ev = threading.Event()
+        session: dict[str, Any] = {
+            "id": sid,
+            "title": f"Discovery · {self._fmt_label(minutes_clamped)}",
+            "status": "running",
+            "mode": mode_clean,
+            "minutes_allotted": minutes_clamped,
+            "started_at": time.time(),
+            "ended_at": None,
+            "current_thought": "Initializing conjecture generator & LemmaBank...",
+            "current_latex": "",
+            "stats": {
+                "candidates_tested": 0,
+                "proved": 0,
+                "disproved": 0,
+                "disproved_cerl": 0,
+                "open_created": 0,
+                "lemmas_promoted": 0,
+                "lemma_bank_size": 0,
+            },
+            "discoveries": [],
+            "report_path": None,
+            "error": None,
+        }
+        with self._lock:
+            self._sessions[sid] = session
+            self._stops[sid] = stop_ev
+            snap = self._snapshot(session, include_discoveries=True)
+
+        def _on_event(ev: dict[str, Any]) -> None:
+            with self._lock:
+                cur = self._sessions.get(sid)
+                if cur is None:
+                    return
+                if "stats" in ev:
+                    cur["stats"] = dict(ev["stats"])
+                if ev.get("stage") == "thinking":
+                    cur["current_thought"] = str(ev.get("thought", ""))
+                    cur["current_latex"] = str(ev.get("latex", ""))
+                elif ev.get("stage") == "discovered":
+                    rec = ev.get("record")
+                    if isinstance(rec, dict):
+                        cur["discoveries"].append(rec)
+                        if len(cur["discoveries"]) > 250:
+                            cur["discoveries"] = cur["discoveries"][-250:]
+
+        def _worker() -> None:
+            try:
+                summary = run_discovery_loop(
+                    minutes=minutes_clamped,
+                    mode=mode_clean,
+                    cooldown_ms=cooldown_ms,
+                    discoveries_dir=self.engine.repo_root / "data" / "discoveries",
+                    allow_tier2=allow_tier2,
+                    verbose=False,
+                    stop_event=stop_ev,
+                    on_event=_on_event,
+                    use_loaded_model=self.engine.math_model,
+                )
+                with self._lock:
+                    cur = self._sessions[sid]
+                    cur["ended_at"] = time.time()
+                    cur["status"] = "stopped" if stop_ev.is_set() else "completed"
+                    cur["report_path"] = summary.get("report_path")
+                    cur["current_thought"] = (
+                        "Session stopped cleanly; report saved."
+                        if stop_ev.is_set()
+                        else "Allotted discovery session completed!"
+                    )
+            except (RuntimeError, ValueError, OSError) as exc:
+                with self._lock:
+                    cur = self._sessions[sid]
+                    cur["ended_at"] = time.time()
+                    cur["status"] = "error"
+                    cur["error"] = str(exc)
+                    cur["current_thought"] = f"Error: {exc}"
+
+        threading.Thread(target=_worker, daemon=True, name=f"crop-{sid}").start()
+        return snap
+
+    def stop_session(self, session_id: str) -> dict[str, Any]:
+        with self._lock:
+            s = self._sessions.get(session_id)
+            if s is None:
+                raise KeyError(f"Unknown discovery session: {session_id}")
+            ev = self._stops.get(session_id)
+            if ev is not None:
+                ev.set()
+            if s["status"] == "running":
+                s["status"] = "stopped"
+                s["ended_at"] = time.time()
+                s["current_thought"] = "Stopping after current candidate..."
+            return self._snapshot(s, include_discoveries=True)
+
+    def list_sessions(self) -> list[dict[str, Any]]:
+        with self._lock:
+            items = [self._snapshot(s, include_discoveries=False) for s in self._sessions.values()]
+        items.sort(key=lambda x: x["id"], reverse=True)
+        return items
+
+    def get_session(self, session_id: str) -> dict[str, Any]:
+        with self._lock:
+            s = self._sessions.get(session_id)
+            if s is None:
+                raise KeyError(f"Unknown discovery session: {session_id}")
+            return self._snapshot(s, include_discoveries=True)
+
+    def get_report_payload(self, session_id: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            if session_id and session_id in self._sessions:
+                s = self._sessions[session_id]
+                ranked = sorted(
+                    s["discoveries"],
+                    key=lambda r: float(r.get("interestingness_score", 0.0)),
+                    reverse=True,
+                )
+                return {
+                    "session": self._snapshot(s, include_discoveries=False),
+                    "top_noteworthy_discoveries": ranked[:50],
+                    "all_session_discoveries": ranked,
+                }
+        disk_report = self.engine.repo_root / "data" / "discoveries" / "discovery_report.json"
+        if disk_report.is_file():
+            return dict(json.loads(disk_report.read_text(encoding="utf-8")))
+        return {"top_noteworthy_discoveries": [], "run_summary": {}}
 
 
 def render_dark_graph_png(g6: str) -> bytes:
@@ -551,6 +734,32 @@ def _make_handler(engine: CROPEngineState) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.OK, {"presets": get_graph_presets()})
                 return
 
+            if path == "/api/discovery/sessions":
+                self._send_json(HTTPStatus.OK, {"sessions": engine.discovery_manager.list_sessions()})
+                return
+
+            if path == "/api/discovery/session":
+                qs = urllib.parse.parse_qs(parsed.query)
+                sid = qs.get("id", [""])[0]
+                try:
+                    self._send_json(HTTPStatus.OK, engine.discovery_manager.get_session(sid))
+                except KeyError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+                return
+
+            if path == "/api/discovery/report":
+                qs = urllib.parse.parse_qs(parsed.query)
+                sid = qs.get("id", [""])[0] or None
+                payload = engine.discovery_manager.get_report_payload(sid)
+                data = json.dumps(payload, indent=2).encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Disposition", 'attachment; filename="crop_discovery_report.json"')
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+
             # Serve built static bundle from app/static/
             rel = path.lstrip("/") or "index.html"
             target = (engine.static_dir / rel).resolve()
@@ -609,6 +818,29 @@ def _make_handler(engine: CROPEngineState) -> type[BaseHTTPRequestHandler]:
                     res = analyze_custom_graph(body)
                     self._send_json(HTTPStatus.OK, res)
                 except (DSLParseError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+
+            if parsed.path == "/api/discovery/start":
+                try:
+                    body = self._read_json()
+                    snap = engine.discovery_manager.start_session(
+                        minutes=float(body.get("minutes", 30.0)),
+                        mode=str(body.get("mode", "mixed")),
+                        allow_tier2=bool(body.get("allow_tier2", False)),
+                        cooldown_ms=int(body.get("cooldown_ms", 15)),
+                    )
+                    self._send_json(HTTPStatus.OK, snap)
+                except (ValueError, RuntimeError, json.JSONDecodeError) as exc:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                return
+
+            if parsed.path == "/api/discovery/stop":
+                try:
+                    body = self._read_json()
+                    snap = engine.discovery_manager.stop_session(str(body.get("session_id", "")))
+                    self._send_json(HTTPStatus.OK, snap)
+                except (KeyError, ValueError, json.JSONDecodeError) as exc:
                     self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                 return
 
