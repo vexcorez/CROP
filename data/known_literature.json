@@ -1,0 +1,149 @@
+{
+  "version": "1.0.0",
+  "bounds": [
+    {
+      "id": "LIT_rayleigh_handshake",
+      "citation": "Rayleigh quotient + Handshaking lemma (d_avg <= lambda_1)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "D_AVG", "LAM_1"]
+    },
+    {
+      "id": "LIT_perron_delta",
+      "citation": "Perron-Frobenius upper bound (lambda_1 <= Delta)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "LAM_1", "D_MAX"]
+    },
+    {
+      "id": "LIT_spectral_edge",
+      "citation": "Brualdi-Hoffman spectral edge bound (lambda_1 <= sqrt(2m))",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "LAM_1", "SQRT", "MUL", "C_2", "M"]
+    },
+    {
+      "id": "LIT_stanley_bound",
+      "citation": "Stanley (1987): lambda_1 <= (-1 + sqrt(1 + 8m))/2, weaker form sqrt(2m)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "LAM_1", "SUB", "N", "C_1"]
+    },
+    {
+      "id": "LIT_nosal_spectral",
+      "citation": "Nosal's theorem (1970) for triangle-free graphs (lambda_1 <= sqrt(m))",
+      "graph_class": "CLASS_TRIFREE",
+      "prefix_tokens": ["LEQ", "LAM_1", "SQRT", "M"]
+    },
+    {
+      "id": "LIT_mcclelland_energy",
+      "citation": "McClelland (1971): E(G) <= sqrt(2mn)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "ENERGY", "SQRT", "MUL", "C_2", "MUL", "M", "N"]
+    },
+    {
+      "id": "LIT_energy_2m",
+      "citation": "Gutman trace bound: E(G) <= 2m",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "ENERGY", "MUL", "C_2", "M"]
+    },
+    {
+      "id": "LIT_caporossi_energy_lower",
+      "citation": "Caporossi et al. (1999) / AutoGraphiX: E(G) >= 2*sqrt(n - 1)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "MUL", "C_2", "SQRT", "SUB", "N", "C_1", "ENERGY"]
+    },
+    {
+      "id": "LIT_randic_upper",
+      "citation": "Bollobas-Erdos / Favaron: R(G) <= n/2",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "RANDIC", "DIV", "N", "C_2"]
+    },
+    {
+      "id": "LIT_harmonic_upper",
+      "citation": "Favaron-Maheo-Sacle (1993): H(G) <= n/2",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "HARMONIC", "DIV", "N", "C_2"]
+    },
+    {
+      "id": "LIT_harmonic_le_randic",
+      "citation": "AM-GM edge inequality: H(G) <= R(G)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "HARMONIC", "RANDIC"]
+    },
+    {
+      "id": "LIT_mantel_trifree",
+      "citation": "Mantel's theorem (1907): m <= n^2/4",
+      "graph_class": "CLASS_TRIFREE",
+      "prefix_tokens": ["LEQ", "M", "DIV", "POW2", "N", "C_4"]
+    },
+    {
+      "id": "LIT_euler_planar",
+      "citation": "Euler's planar formula: m <= 3n - 6",
+      "graph_class": "CLASS_PLANAR",
+      "prefix_tokens": ["LEQ", "M", "SUB", "MUL", "C_3", "N", "C_6"]
+    },
+    {
+      "id": "LIT_planar_delta",
+      "citation": "Euler's planar min-degree bound: delta <= 5",
+      "graph_class": "CLASS_PLANAR",
+      "prefix_tokens": ["LEQ", "D_MIN", "C_5"]
+    },
+    {
+      "id": "LIT_fiedler_delta",
+      "citation": "Fiedler (1973): mu_2 <= delta for non-complete graphs",
+      "graph_class": "CLASS_TRIFREE",
+      "prefix_tokens": ["LEQ", "MU_2", "D_MIN"]
+    },
+    {
+      "id": "LIT_anderson_morley",
+      "citation": "Anderson-Morley (1985): mu_n <= 2*Delta",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "MU_N", "MUL", "C_2", "D_MAX"]
+    },
+    {
+      "id": "LIT_laplacian_n",
+      "citation": "Laplacian spectral cap: mu_n <= n",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "MU_N", "N"]
+    },
+    {
+      "id": "LIT_diam_2rad",
+      "citation": "Metric graph bound: D(G) <= 2*r(G)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "DIAM", "MUL", "C_2", "RAD"]
+    },
+    {
+      "id": "LIT_rad_le_diam",
+      "citation": "Metric graph bound: r(G) <= D(G)",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "RAD", "DIAM"]
+    },
+    {
+      "id": "LIT_diam_n_minus_1",
+      "citation": "Connected diameter bound: D(G) <= n - 1",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "DIAM", "SUB", "N", "C_1"]
+    },
+    {
+      "id": "LIT_matching_half_n",
+      "citation": "Matching order bound: nu(G) <= n/2",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "MATCHING", "DIV", "N", "C_2"]
+    },
+    {
+      "id": "LIT_wiener_ge_m",
+      "citation": "Wiener edge lower bound: W(G) >= m",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "M", "WIENER"]
+    },
+    {
+      "id": "LIT_zagreb_2m_delta",
+      "citation": "First Zagreb degree-product bound: M_1(G) <= 2*m*Delta",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "ZAGREB_1", "MUL", "MUL", "C_2", "M", "D_MAX"]
+    },
+    {
+      "id": "LIT_zagreb_cs_lower",
+      "citation": "First Zagreb Cauchy-Schwarz bound: M_1(G) >= 4*m^2/n",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "DIV", "MUL", "C_4", "POW2", "M", "N", "ZAGREB_1"]
+    }
+  ]
+}

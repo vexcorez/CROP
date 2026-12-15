@@ -1,0 +1,180 @@
+{
+  "version": "1.0.0",
+  "description": "CROP-Bench v1 frozen 5-pillar evaluation suite (disjoint from targets.json; zero leakage enforced).",
+  "proof_items": [
+    {
+      "id": "BP01_avg_le_dmax",
+      "tier": "easy",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "DIV", "MUL", "C_2", "M", "N", "D_MAX"]
+    },
+    {
+      "id": "BP02_two_harmonic_le_n",
+      "tier": "easy",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "MUL", "C_2", "HARMONIC", "N"]
+    },
+    {
+      "id": "BP03_davg_le_n_minus_1",
+      "tier": "easy",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "D_AVG", "SUB", "N", "C_1"]
+    },
+    {
+      "id": "BP04_tree_lam1_sqrt_n_minus_1",
+      "tier": "easy",
+      "graph_class": "CLASS_TREE",
+      "prefix_tokens": ["LEQ", "LAM_1", "SQRT", "SUB", "N", "C_1"]
+    },
+    {
+      "id": "BP05_wiener_ge_n_minus_1",
+      "tier": "easy",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "SUB", "N", "C_1", "WIENER"]
+    },
+    {
+      "id": "BP06_davg_le_sqrt_2m",
+      "tier": "medium",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "D_AVG", "SQRT", "MUL", "C_2", "M"]
+    },
+    {
+      "id": "BP07_bip_lam1_half_n",
+      "tier": "medium",
+      "graph_class": "CLASS_BIP",
+      "prefix_tokens": ["LEQ", "LAM_1", "DIV", "N", "C_2"]
+    },
+    {
+      "id": "BP08_cubic_zagreb_9n",
+      "tier": "medium",
+      "graph_class": "CLASS_CUBIC",
+      "prefix_tokens": ["LEQ", "MUL", "POW2", "C_3", "N", "ZAGREB_1"]
+    },
+    {
+      "id": "BP09_planar_lam1_sqrt_6n_12",
+      "tier": "medium",
+      "graph_class": "CLASS_PLANAR",
+      "prefix_tokens": ["LEQ", "LAM_1", "SQRT", "SUB", "MUL", "C_6", "N", "MUL", "C_2", "C_6"]
+    },
+    {
+      "id": "BP10_trifree_mu2_le_lam1",
+      "tier": "medium",
+      "graph_class": "CLASS_TRIFREE",
+      "prefix_tokens": ["LEQ", "MU_2", "LAM_1"]
+    },
+    {
+      "id": "BP11_planar_alpha_ge_n_quarter",
+      "tier": "stretch",
+      "graph_class": "CLASS_PLANAR",
+      "prefix_tokens": ["LEQ", "DIV", "N", "C_4", "ALPHA"]
+    },
+    {
+      "id": "BP12_two_lam1_le_m_plus_2",
+      "tier": "stretch",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "MUL", "C_2", "LAM_1", "ADD", "M", "C_2"]
+    },
+    {
+      "id": "BP13_bip_mu2_le_half_n",
+      "tier": "stretch",
+      "graph_class": "CLASS_BIP",
+      "prefix_tokens": ["LEQ", "MU_2", "DIV", "N", "C_2"]
+    },
+    {
+      "id": "BP14_trifree_davg_le_sqrt_m",
+      "tier": "stretch",
+      "graph_class": "CLASS_TRIFREE",
+      "prefix_tokens": ["LEQ", "D_AVG", "SQRT", "M"]
+    },
+    {
+      "id": "BP15_planar_chi_le_omega_plus_2",
+      "tier": "stretch",
+      "graph_class": "CLASS_PLANAR",
+      "prefix_tokens": ["LEQ", "CHI", "ADD", "OMEGA", "C_2"]
+    }
+  ],
+  "refute_items": [
+    {
+      "id": "BR01_conn_lam1_le_half_n",
+      "tier": "small",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "LAM_1", "DIV", "N", "C_2"]
+    },
+    {
+      "id": "BR02_tree_lam1_le_2",
+      "tier": "small",
+      "graph_class": "CLASS_TREE",
+      "prefix_tokens": ["LEQ", "LAM_1", "C_2"]
+    },
+    {
+      "id": "BR03_cubic_r_le_2",
+      "tier": "small",
+      "graph_class": "CLASS_CUBIC",
+      "prefix_tokens": ["LEQ", "RANDIC", "C_2"]
+    },
+    {
+      "id": "BR04_conn_energy_le_2n_minus_1",
+      "tier": "medium",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "ENERGY", "SUB", "MUL", "C_2", "N", "C_1"]
+    },
+    {
+      "id": "BR05_bip_energy_le_threehalves_n",
+      "tier": "medium",
+      "graph_class": "CLASS_BIP",
+      "prefix_tokens": ["LEQ", "ENERGY", "MUL", "C_THREEHALVES", "N"]
+    },
+    {
+      "id": "BR06_cubic_specgap_ge_1",
+      "tier": "medium",
+      "graph_class": "CLASS_CUBIC",
+      "prefix_tokens": ["LEQ", "C_1", "SPEC_GAP"]
+    },
+    {
+      "id": "BR07_planar_diam_le_4",
+      "tier": "medium",
+      "graph_class": "CLASS_PLANAR",
+      "prefix_tokens": ["LEQ", "DIAM", "C_4"]
+    },
+    {
+      "id": "BR08_conn_mu2_le_specgap",
+      "tier": "hard",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "MU_2", "SPEC_GAP"]
+    },
+    {
+      "id": "BR09_trifree_energy_le_threehalves_n",
+      "tier": "hard",
+      "graph_class": "CLASS_TRIFREE",
+      "prefix_tokens": ["LEQ", "ENERGY", "MUL", "C_THREEHALVES", "N"]
+    },
+    {
+      "id": "BR10_conn_wiener_le_3_n_sq",
+      "tier": "hard",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "WIENER", "MUL", "C_3", "POW2", "N"]
+    }
+  ],
+  "calibration_items": [
+    { "id": "BC01_T", "label": 1.0, "graph_class": "CLASS_CONN", "prefix_tokens": ["LEQ", "HARMONIC", "RANDIC"] },
+    { "id": "BC02_T", "label": 1.0, "graph_class": "CLASS_CONN", "prefix_tokens": ["LEQ", "MU_N", "N"] },
+    { "id": "BC03_T", "label": 1.0, "graph_class": "CLASS_CONN", "prefix_tokens": ["LEQ", "LAM_2", "LAM_1"] },
+    { "id": "BC04_T", "label": 1.0, "graph_class": "CLASS_TREE", "prefix_tokens": ["LEQ", "D_MIN", "C_1"] },
+    { "id": "BC05_T", "label": 1.0, "graph_class": "CLASS_TRIFREE", "prefix_tokens": ["LEQ", "MU_2", "D_MIN"] },
+    { "id": "BC06_T", "label": 1.0, "graph_class": "CLASS_CONN", "prefix_tokens": ["LEQ", "M", "WIENER"] },
+    { "id": "BC07_T", "label": 1.0, "graph_class": "CLASS_BIP", "prefix_tokens": ["LEQ", "LAM_1", "SQRT", "M"] },
+    { "id": "BC08_T", "label": 1.0, "graph_class": "CLASS_PLANAR", "prefix_tokens": ["LEQ", "D_MIN", "C_5"] },
+    { "id": "BC09_T", "label": 1.0, "graph_class": "CLASS_CONN", "prefix_tokens": ["LEQ", "ZAGREB_1", "MUL", "MUL", "C_2", "M", "D_MAX"] },
+    { "id": "BC10_T", "label": 1.0, "graph_class": "CLASS_CUBIC", "prefix_tokens": ["LEQ", "MUL", "C_3", "N", "MUL", "C_2", "M"] },
+    { "id": "BC11_F", "label": -1.0, "graph_class": "CLASS_CONN", "prefix_tokens": ["LEQ", "RANDIC", "HARMONIC"] },
+    { "id": "BC12_F", "label": -1.0, "graph_class": "CLASS_CONN", "prefix_tokens": ["LEQ", "ENERGY", "N"] },
+    { "id": "BC13_F", "label": -1.0, "graph_class": "CLASS_BIP", "prefix_tokens": ["LEQ", "DIAM", "C_3"] },
+    { "id": "BC14_F", "label": -1.0, "graph_class": "CLASS_CUBIC", "prefix_tokens": ["LEQ", "DIAM", "C_2"] },
+    { "id": "BC15_F", "label": -1.0, "graph_class": "CLASS_PLANAR", "prefix_tokens": ["LEQ", "LAM_1", "C_4"] },
+    { "id": "BC16_F", "label": -1.0, "graph_class": "CLASS_TRIFREE", "prefix_tokens": ["LEQ", "D_MAX", "DIV", "N", "C_2"] },
+    { "id": "BC17_F", "label": -1.0, "graph_class": "CLASS_TREE", "prefix_tokens": ["LEQ", "ENERGY", "SQRT", "MUL", "M", "N"] },
+    { "id": "BC18_F", "label": -1.0, "graph_class": "CLASS_CONN", "prefix_tokens": ["LEQ", "MU_N", "ADD", "D_MAX", "C_2"] },
+    { "id": "BC19_F", "label": -1.0, "graph_class": "CLASS_CONN", "prefix_tokens": ["LEQ", "LAM_1", "SUB", "N", "C_2"] },
+    { "id": "BC20_F", "label": -1.0, "graph_class": "CLASS_BIP", "prefix_tokens": ["LEQ", "SPEC_GAP", "C_2"] }
+  ]
+}

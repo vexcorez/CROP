@@ -17,7 +17,7 @@ from src.data.synthetic_factory import sympy_goal_to_tokens, tactic_token_to_ind
 from src.dsl.ast_nodes import ConjectureSpec
 from src.dsl.tokenizer import encode_conjecture, get_vocab_tokens
 from src.kernel.lemma_bank import LemmaBank
-from src.kernel.tactics import ProofEnv
+from src.kernel.tactics import ProofEnv, _is_manifestly_nonnegative
 
 _NUM_TACTICS = len(get_vocab_tokens("tactic"))
 
@@ -123,7 +123,8 @@ class MCTSProver:
             n_sa = node.visit_counts.get(a, 0)
             w_sa = node.total_value.get(a, 0.0)
             q_sa = w_sa / float(1 + n_sa)
-            u_sa = self.c_puct * node.priors[a] * (sqrt_total / float(1 + n_sa))
+            prior = node.priors.get(a, 1.0 / float(max(1, len(node.legal_actions))))
+            u_sa = self.c_puct * prior * (sqrt_total / float(1 + n_sa))
             score = q_sa + u_sa
             if score > best_score:
                 best_score = score
@@ -182,6 +183,9 @@ class MCTSProver:
                 )
 
         recorded_states: dict[tuple[str, ...], list[int]] = {(): root_ids}
+        tt_cache: dict[tuple[str, tuple[str, ...]], tuple[dict[str, float], float]] = {
+            (root.gap_key, tuple(legal_root)): (dict(root_priors), 0.0)
+        }
         sims_run = 0
 
         for sim_i in range(simulations):
@@ -233,9 +237,29 @@ class MCTSProver:
                     leaf_val = -0.3
                     break
 
-                priors, val, state_ids = self._evaluate_state(spec, env, is_root=False)
-                recorded_states[nxt_history] = state_ids
+                if self.lemma_bank is not None and sympy.count_ops(env.goal) <= 25:
+                    rw = self.lemma_bank.try_rewrite_goal(env.goal, env.symbols, spec.graph_class, max_ms=15.0)
+                    if rw is not None:
+                        rw_goal, _lid = rw
+                        rw_syms = {**env.symbols, **{s.name: s for s in rw_goal.free_symbols}}
+                        if _is_manifestly_nonnegative(rw_goal, rw_syms, spec.graph_class):
+                            recorded_states[nxt_history] = sympy_goal_to_tokens(
+                                env.goal, spec.graph_class, fallback_spec=spec
+                            )
+                            proved_trace = list(nxt_history) + ["TAC_CLOSE_DOMAIN"]
+                            leaf_val = 1.0
+                            break
+
                 nxt_legal = env.legal_actions()
+                tt_key = (nxt_gap_key, tuple(nxt_legal))
+                if tt_key in tt_cache:
+                    cached_priors, val = tt_cache[tt_key]
+                    priors = dict(cached_priors)
+                    state_ids = sympy_goal_to_tokens(env.goal, spec.graph_class, fallback_spec=spec)
+                else:
+                    priors, val, state_ids = self._evaluate_state(spec, env, is_root=False)
+                    tt_cache[tt_key] = (dict(priors), float(val))
+                recorded_states[nxt_history] = state_ids
                 child = _MCTSNode(
                     gap_key=nxt_gap_key,
                     history=nxt_history,

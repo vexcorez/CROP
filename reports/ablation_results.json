@@ -1,0 +1,13 @@
+{
+  "generated_at_utc": "2026-12-15T20:01:25.886629+00:00",
+  "prover_ablation": {
+    "total": 12,
+    "mcts_32_raw": 12,
+    "mcts_64_lemmabank": 12
+  },
+  "refuter_ablation": {
+    "total": 10,
+    "ce_rl_only": 10,
+    "hybrid_mcmc_plus_ce_rl": 10
+  }
+}

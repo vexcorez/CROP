@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 import mpmath
 import networkx as nx
@@ -585,3 +586,109 @@ def build_deep_extremal_battery(seed: int = 42) -> list[nx.Graph]:
                 seen_g6.add(g6)
                 extras.append(g)
     return (extras + base)[:220]
+
+
+def _diamond_chain(k: int) -> nx.Graph:
+    """Build a chain of k copies of K_4 - e sharing bridge endpoints (3k + 1 vertices)."""
+    G = nx.Graph()
+    for i in range(k):
+        a, b, c, d = 3 * i, 3 * i + 1, 3 * i + 2, 3 * (i + 1)
+        G.add_edges_from([(a, b), (a, c), (b, c), (b, d), (c, d)])
+    return G
+
+
+def _c5_blowup(t: int) -> nx.Graph:
+    """Build a triangle-free blowup of C_5 with independent blocks of size t (5t vertices)."""
+    G = nx.Graph()
+    for block in range(5):
+        nxt = (block + 1) % 5
+        for i in range(t):
+            u = block * t + i
+            for j in range(t):
+                v = nxt * t + j
+                G.add_edge(u, v)
+    return G
+
+
+def build_asymptotic_parametric_battery() -> list[nx.Graph]:
+    """Generate ~40 structured parametric graphs (n=32..100) to kill finite-n conjecture artifacts."""
+    out: list[nx.Graph] = []
+    seen_g6: set[bytes] = set()
+
+    def _add(g: nx.Graph) -> None:
+        if g.number_of_nodes() < 3 or not nx.is_connected(g):
+            return
+        g6 = nx.to_graph6_bytes(g, header=False).strip()
+        if g6 not in seen_g6:
+            seen_g6.add(g6)
+            out.append(g)
+
+    for n in (40, 80, 100):
+        _add(nx.path_graph(n))
+        _add(nx.cycle_graph(n))
+        _add(nx.star_graph(n - 1))
+    for n in (40, 70):
+        _add(nx.complete_graph(n))
+    for a, b in ((20, 20), (10, 40), (30, 30), (15, 65)):
+        _add(nx.complete_bipartite_graph(a, b))
+    _add(nx.balanced_tree(2, 4))
+    _add(nx.balanced_tree(2, 5))
+    for n_br in (40, 80):
+        _add(_broom_tree(n_br, max(12, n_br // 2)))
+    for k_l, p_l in ((12, 28), (20, 40)):
+        _add(nx.lollipop_graph(k_l, p_l))
+    for k_b, p_b in ((15, 10), (20, 20)):
+        _add(nx.barbell_graph(k_b, p_b))
+    for k_dc in (8, 15, 22):
+        _add(_diamond_chain(k_dc))
+    for t_c5 in (6, 10, 14):
+        _add(_c5_blowup(t_c5))
+    for k_cl in (16, 24, 32, 40):
+        _add(nx.circular_ladder_graph(k_cl))
+    for n_pt in (40, 60, 80):
+        _add(_stacked_planar_triangulation(n_pt))
+    return out
+
+
+def load_adversarial_battery(path: str | Path = "data/adversarial_battery.g6", max_graphs: int = 256) -> list[nx.Graph]:
+    """Load deduplicated persistent adversarial counterexample graphs from graph6 lines."""
+    p = Path(path)
+    if not p.is_file():
+        return []
+    out: list[nx.Graph] = []
+    seen: set[str] = set()
+    for line in p.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        if not s or s in seen:
+            continue
+        try:
+            g = nx.from_graph6_bytes(s.encode("ascii"))
+            if 3 <= g.number_of_nodes() <= 120 and nx.is_connected(g) and nx.number_of_selfloops(g) == 0:
+                seen.add(s)
+                out.append(g)
+                if len(out) >= max_graphs:
+                    break
+        except (ValueError, nx.NetworkXError):
+            continue
+    return out
+
+
+def save_adversarial_graph(
+    G: nx.Graph,
+    path: str | Path = "data/adversarial_battery.g6",
+    max_graphs: int = 256,
+) -> bool:
+    """Persist a verified counterexample graph into the co-evolving adversarial battery."""
+    if G.number_of_nodes() < 3 or G.number_of_nodes() > 120 or not nx.is_connected(G):
+        return False
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    g6 = nx.to_graph6_bytes(G, header=False).decode("ascii").strip()
+    existing = [ln.strip() for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()] if p.is_file() else []
+    if g6 in existing:
+        return False
+    existing.append(g6)
+    if len(existing) > max_graphs:
+        existing = existing[-max_graphs:]
+    p.write_text("\n".join(existing) + "\n", encoding="utf-8")
+    return True

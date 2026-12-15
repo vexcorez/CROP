@@ -24,6 +24,11 @@ from src.dsl.tokenizer import (
     to_latex,
     to_prefix_tokens,
 )
+from src.eval.benchmark_arena import (
+    compare_checkpoints,
+    evaluate_checkpoint,
+    run_ablation_suite,
+)
 from src.model.transformer import CROPModelConfig, CROPTransformer
 from src.narrator.model import NarratorConfig, NarratorTransformer
 from src.narrator.translator import NarratorBrain
@@ -31,6 +36,7 @@ from src.narrator.vocab import NarratorTokenizer
 from src.search.ce_refuter import CERefuter
 from src.search.discover import run_discovery_loop
 from src.search.mcts_prover import MCTSProver
+from src.train.evolve import run_evolve_loop
 from src.train.unified_trainer import run_unified_training
 from src.utils.telemetry import strip_compiled_prefix
 
@@ -151,6 +157,31 @@ def main(argv: list[str] | None = None) -> int:
     p_disc.add_argument("--allow-tier2", action="store_true")
     p_disc.add_argument("--seed", type=int, default=42)
     p_disc.add_argument("--json", action="store_true")
+
+    p_bench = sub.add_parser("bench", help="Evaluate snapshot(s) on CROP-Bench v1 & optional ablations.")
+    p_bench.add_argument("--weights", nargs="+", default=["checkpoints/latest.pt"])
+    p_bench.add_argument("--bench-path", type=str, default="benchmarks/crop_bench_v1.json")
+    p_bench.add_argument("--model-config", type=str, default="configs/model_20m.yaml")
+    p_bench.add_argument("--ablation", action="store_true")
+    p_bench.add_argument("--out-dir", type=str, default="reports")
+    p_bench.add_argument("--seed", type=int, default=2026)
+    p_bench.add_argument("--json", action="store_true")
+
+    p_evo = sub.add_parser("evolve", help="Run collapse-proof AFK recursive self-play evolution.")
+    p_evo.add_argument("--hours", type=float, default=12.0)
+    p_evo.add_argument("--cycle-minutes", type=float, default=45.0)
+    p_evo.add_argument("--train-only", action="store_true")
+    p_evo.add_argument("--grad-steps", type=int, default=80)
+    p_evo.add_argument("--lr", type=float, default=8e-5)
+    p_evo.add_argument("--batch-size", type=int, default=12)
+    p_evo.add_argument("--cooldown-ms", type=int, default=30)
+    p_evo.add_argument("--weights", type=str, default="checkpoints/latest.pt")
+    p_evo.add_argument("--model-config", type=str, default="configs/model_20m.yaml")
+    p_evo.add_argument("--discoveries-dir", type=str, default="data/discoveries")
+    p_evo.add_argument("--bench-path", type=str, default="benchmarks/crop_bench_v1.json")
+    p_evo.add_argument("--summary-out", type=str, default="reports/evolve_12h_summary.md")
+    p_evo.add_argument("--seed", type=int, default=42)
+    p_evo.add_argument("--json", action="store_true")
 
     args = parser.parse_args(argv)
 
@@ -324,6 +355,51 @@ def main(argv: list[str] | None = None) -> int:
             verbose=not args.json,
         )
         print(json.dumps(summary, indent=2))
+        return 0
+
+    if args.command == "bench":
+        if len(args.weights) == 1:
+            res: dict[str, Any] = {
+                "benchmark": evaluate_checkpoint(
+                    args.weights[0],
+                    bench_path=args.bench_path,
+                    model_config_path=args.model_config,
+                    seed=args.seed,
+                )
+            }
+        else:
+            res = {
+                "leaderboard": compare_checkpoints(
+                    list(args.weights),
+                    bench_path=args.bench_path,
+                    model_config_path=args.model_config,
+                    seed=args.seed,
+                    verbose=not args.json,
+                )
+            }
+        if args.ablation:
+            res["ablation"] = run_ablation_suite(out_dir=args.out_dir, seed=args.seed)
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if args.command == "evolve":
+        evo_res = run_evolve_loop(
+            hours=args.hours,
+            cycle_minutes=args.cycle_minutes,
+            train_only=args.train_only,
+            grad_steps=args.grad_steps,
+            lr=args.lr,
+            batch_size=args.batch_size,
+            cooldown_ms=args.cooldown_ms,
+            weights_path=args.weights,
+            model_config_path=args.model_config,
+            discoveries_dir=args.discoveries_dir,
+            bench_path=args.bench_path,
+            summary_out=args.summary_out,
+            seed=args.seed,
+            verbose=not args.json,
+        )
+        print(json.dumps(evo_res, indent=2))
         return 0
 
     return 1

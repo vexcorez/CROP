@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -286,6 +287,7 @@ class CERefuter:
         on_progress: Callable[[dict[str, Any]], None] | None = None,
         deadline: float | None = None,
         stop_event: threading.Event | None = None,
+        hybrid_mcmc: bool = True,
     ) -> RefuteResult:
         """Search for a verified counterexample across node_schedule."""
         has_t2 = uses_tier2(spec)
@@ -304,6 +306,7 @@ class CERefuter:
                 continue
 
             p_mat = self._initial_prob_matrix(spec, n)
+            best_elite: nx.Graph | None = None
             for gen_idx in range(gens):
                 if (stop_event is not None and stop_event.is_set()) or (
                     deadline is not None and time.perf_counter() >= deadline
@@ -353,8 +356,9 @@ class CERefuter:
                 if not scored:
                     continue
                 scored.sort(key=lambda pair: pair[0], reverse=True)
+                best_m, best_g = scored[0]
+                best_elite = best_g
                 if on_progress is not None:
-                    best_m, best_g = scored[0]
                     on_progress(
                         {
                             "stage": "ce_rl",
@@ -383,4 +387,181 @@ class CERefuter:
                     np.fill_diagonal(p_mat, 0.0)
                     p_mat = np.clip(p_mat, 0.02, 0.98)
 
+            # Hybrid MCMC simulated annealing starting from best elite graph of order n
+            if (
+                hybrid_mcmc
+                and not (stop_event is not None and stop_event.is_set())
+                and (deadline is None or time.perf_counter() < deadline)
+            ):
+                seed_g = best_elite if best_elite is not None else sample_class_graph(p_mat, spec.graph_class, self.rng)
+                mcmc_res = self.mcmc_local_search(
+                    spec,
+                    seed_g,
+                    max_steps=80 if has_t2 else 110,
+                    deadline=deadline,
+                    stop_event=stop_event,
+                    exclude_set=exclude_set,
+                )
+                if mcmc_res.refuted:
+                    return RefuteResult(
+                        refuted=True,
+                        graph=mcmc_res.graph,
+                        graph6=mcmc_res.graph6,
+                        margin=mcmc_res.margin,
+                        audit_verdict=mcmc_res.audit_verdict,
+                        generations_used=total_gens_used,
+                    )
+
         return RefuteResult(refuted=False, generations_used=total_gens_used)
+
+    @staticmethod
+    def _mutate_class_graph(G: nx.Graph, graph_class: str, rng: np.random.Generator) -> nx.Graph | None:
+        """Apply one class-preserving structural mutation (2-switch, tree rewire, or local toggle)."""
+        H = G.copy()
+        n = H.number_of_nodes()
+        nodes = list(H.nodes())
+        edges = list(H.edges())
+
+        if graph_class in {"CLASS_CUBIC", "CLASS_REG"}:
+            if len(edges) < 2:
+                return None
+            for _ in range(16):
+                idx_a, idx_b = rng.choice(len(edges), size=2, replace=False)
+                u, v = edges[int(idx_a)]
+                x, y = edges[int(idx_b)]
+                if len({u, v, x, y}) < 4:
+                    continue
+                if rng.random() < 0.5:
+                    a1, b1, a2, b2 = u, x, v, y
+                else:
+                    a1, b1, a2, b2 = u, y, v, x
+                if H.has_edge(a1, b1) or H.has_edge(a2, b2):
+                    continue
+                H2 = H.copy()
+                H2.remove_edges_from([(u, v), (x, y)])
+                H2.add_edges_from([(a1, b1), (a2, b2)])
+                if nx.is_connected(H2):
+                    return H2
+            return None
+
+        if graph_class == "CLASS_TREE":
+            if len(edges) < 2:
+                return None
+            u, v = edges[int(rng.integers(0, len(edges)))]
+            H.remove_edge(u, v)
+            comps = [list(c) for c in nx.connected_components(H)]
+            if len(comps) != 2:
+                return None
+            a = int(comps[0][int(rng.integers(0, len(comps[0])))])
+            b = int(comps[1][int(rng.integers(0, len(comps[1])))])
+            H.add_edge(a, b)
+            return H
+
+        if graph_class == "CLASS_BIP":
+            color = nx.bipartite.color(H)
+            part0 = [v for v, c in color.items() if c == 0]
+            part1 = [v for v, c in color.items() if c == 1]
+            if not part0 or not part1:
+                return None
+            for _ in range(12):
+                u = part0[int(rng.integers(0, len(part0)))]
+                v = part1[int(rng.integers(0, len(part1)))]
+                H2 = H.copy()
+                if H2.has_edge(u, v):
+                    H2.remove_edge(u, v)
+                    if nx.is_connected(H2):
+                        return H2
+                else:
+                    H2.add_edge(u, v)
+                    return H2
+            return None
+
+        if graph_class == "CLASS_TRIFREE":
+            for _ in range(16):
+                u, v = rng.choice(nodes, size=2, replace=False)
+                H2 = H.copy()
+                if H2.has_edge(u, v):
+                    H2.remove_edge(u, v)
+                    if nx.is_connected(H2):
+                        return H2
+                elif set(H2.neighbors(u)).isdisjoint(H2.neighbors(v)):
+                    H2.add_edge(u, v)
+                    return H2
+            return None
+
+        if graph_class == "CLASS_PLANAR":
+            for _ in range(12):
+                u, v = rng.choice(nodes, size=2, replace=False)
+                H2 = H.copy()
+                if H2.has_edge(u, v):
+                    H2.remove_edge(u, v)
+                    if nx.is_connected(H2):
+                        return H2
+                else:
+                    H2.add_edge(u, v)
+                    if nx.check_planarity(H2)[0]:
+                        return H2
+            return None
+
+        # CLASS_CONN / fallback: edge toggle or 2-switch keeping connected
+        for _ in range(16):
+            u, v = rng.choice(nodes, size=2, replace=False)
+            H2 = H.copy()
+            if H2.has_edge(u, v) and len(edges) > n - 1:
+                H2.remove_edge(u, v)
+                if nx.is_connected(H2):
+                    return H2
+            elif not H2.has_edge(u, v):
+                H2.add_edge(u, v)
+                return H2
+        return None
+
+    def mcmc_local_search(
+        self,
+        spec: ConjectureSpec,
+        start_graph: nx.Graph,
+        *,
+        max_steps: int = 110,
+        deadline: float | None = None,
+        stop_event: threading.Event | None = None,
+        exclude_set: set[str] | frozenset[str] = (),
+    ) -> RefuteResult:
+        """Simulated annealing with class-preserving local graph mutations to hunt subtle counterexamples."""
+        cur_g = start_graph.copy()
+        cur_res = evaluate_batch(spec, [cur_g], eps=1e-7)[0]
+        if not cur_res.valid:
+            return RefuteResult(refuted=False)
+        cur_margin = float(cur_res.margin)
+        if cur_res.is_counterexample:
+            g6 = nx.to_graph6_bytes(cur_g, header=False).decode("ascii").strip()
+            if g6 not in exclude_set:
+                verdict = audit_counterexample(spec, cur_g, eps=1e-9)
+                if verdict.verified:
+                    return RefuteResult(True, cur_g, verdict.graph6, cur_margin, verdict, 0)
+
+        for step in range(max_steps):
+            if (stop_event is not None and stop_event.is_set()) or (
+                deadline is not None and time.perf_counter() >= deadline
+            ):
+                break
+            cand_g = self._mutate_class_graph(cur_g, spec.graph_class, self.rng)
+            if cand_g is None:
+                continue
+            cand_res = evaluate_batch(spec, [cand_g], eps=1e-7)[0]
+            if not cand_res.valid:
+                continue
+            cand_m = float(cand_res.margin)
+            if cand_res.is_counterexample:
+                g6 = nx.to_graph6_bytes(cand_g, header=False).decode("ascii").strip()
+                if g6 not in exclude_set:
+                    verdict = audit_counterexample(spec, cand_g, eps=1e-9)
+                    if verdict.verified:
+                        return RefuteResult(True, cand_g, verdict.graph6, cand_m, verdict, step + 1)
+
+            temp = max(0.005, 0.15 * (1.0 - step / float(max(1, max_steps))))
+            delta = cand_m - cur_margin
+            if delta >= 0.0 or float(self.rng.random()) < math.exp(max(-20.0, delta / temp)):
+                cur_g = cand_g
+                cur_margin = cand_m
+
+        return RefuteResult(refuted=False)

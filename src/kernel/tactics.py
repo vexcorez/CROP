@@ -70,6 +70,11 @@ def _build_domain_substitutions(
         "D_AVG": sympy.Integer(3) if graph_class == "CLASS_CUBIC" else (u_davg + 1),
         "D_MAX": sympy.Integer(3) if graph_class == "CLASS_CUBIC" else (u_dmax + 2),
         "LAM_1": sympy.Integer(3) if graph_class == "CLASS_CUBIC" else (u_lam1 + 1),
+        "LAM_2": (
+            _get_shift_sym("u_lam2", positive=False)
+            if graph_class in {"CLASS_TREE", "CLASS_BIP", "CLASS_TRIFREE"}
+            else sympy.Symbol("LAM_2", real=True)
+        ),
         "MU_2": u_mu2,
         "MU_N": u_mun,
         "ENERGY": u_energy + 2,
@@ -358,6 +363,34 @@ class ProofEnv:
             return True, new_g, False, "Applied Mantel's theorem"
 
         if tactic_token == "TAC_AM_GM":
+            if self.history.count("TAC_AM_GM") >= 2 or sympy.count_ops(g) > 45:
+                return False, g, False, "AM-GM step cap reached"
+            for atom in g.atoms(sympy.Pow):
+                if atom.exp == sympy.Rational(1, 2) and isinstance(atom.base, sympy.Mul):
+                    factors = list(atom.base.args)
+                    if len(factors) >= 2:
+                        a_part = factors[0]
+                        b_part = sympy.Mul(*factors[1:])
+                        if _is_manifestly_nonnegative(a_part, self.symbols, cls) and _is_manifestly_nonnegative(
+                            b_part, self.symbols, cls
+                        ):
+                            u_sub = sympy.Symbol("__amgm_u__", real=True)
+                            deriv = sympy.diff(g.subs(atom, u_sub), u_sub).subs(u_sub, atom)
+                            if _is_manifestly_nonnegative(-deriv, self.symbols, cls):
+                                new_g = sympy.expand(g.subs(atom, (a_part + b_part) / 2))
+                                if new_g != g and sympy.count_ops(new_g) <= 80:
+                                    return True, new_g, False, f"Applied AM-GM ({atom} <= ({a_part} + {b_part})/2)"
+            terms = list(g.as_ordered_terms())
+            pos_terms = [t for t in terms if _is_manifestly_nonnegative(t, self.symbols, cls)]
+            neg_rads = [t for t in terms if t.has(sympy.Pow) and _is_manifestly_nonnegative(-t, self.symbols, cls)]
+            if len(pos_terms) >= 2 and neg_rads:
+                for i in range(len(pos_terms)):
+                    for j in range(i + 1, len(pos_terms)):
+                        ta, tb = pos_terms[i], pos_terms[j]
+                        gm_term = 2 * sympy.sqrt(ta * tb)
+                        new_g = sympy.expand(g - ta - tb + gm_term)
+                        if new_g != g and sympy.count_ops(new_g) <= 80:
+                            return True, new_g, False, f"Applied AM-GM ({ta} + {tb} >= 2*sqrt({ta}*{tb}))"
             return False, g, False, "No applicable AM-GM pattern"
 
         if tactic_token == "TAC_SQUARE_POS":
@@ -409,8 +442,18 @@ class ProofEnv:
                 new_g = g.subs(self._sym("OMEGA"), sympy.Integer(2))
                 return True, new_g, False, "Applied triangle-free clique bound (omega = 2)"
             if self._can_substitute_upper("MU_N"):
+                if (
+                    "N" in self.symbols
+                    and self.symbols["N"] in g.free_symbols
+                    and ("D_MAX" not in self.symbols or self.symbols["D_MAX"] not in g.free_symbols)
+                ):
+                    new_g = g.subs(self._sym("MU_N"), self._sym("N"))
+                    return True, new_g, False, "Applied Laplacian order bound (mu_n <= n)"
                 new_g = g.subs(self._sym("MU_N"), 2 * self._sym("D_MAX"))
                 return True, new_g, False, "Applied Anderson-Morley Laplacian bound (mu_n <= 2*Delta)"
+            if cls in {"CLASS_TRIFREE", "CLASS_BIP", "CLASS_TREE"} and self._can_substitute_upper("LAM_1"):
+                new_g = g.subs(self._sym("LAM_1"), sympy.sqrt(self._sym("M")))
+                return True, new_g, False, "Applied Nosal spectral bound (lambda_1 <= sqrt(m))"
             if self._can_substitute_upper("LAM_2"):
                 new_g = g.subs(self._sym("LAM_2"), self._sym("LAM_1"))
                 return True, new_g, False, "Applied spectral ordering (lambda_2 <= lambda_1)"

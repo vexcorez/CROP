@@ -22,6 +22,7 @@ from src.dsl.generator import (
     is_clean_conjecture,
     sample_clean_inequality,
     sample_random_inequality,
+    uses_tier2,
 )
 from src.dsl.tokenizer import (
     ast_hash,
@@ -33,12 +34,16 @@ from src.dsl.tokenizer import (
 )
 from src.kernel.evaluator import (
     audit_counterexample,
+    build_asymptotic_parametric_battery,
     build_deep_extremal_battery,
     build_screening_battery,
     evaluate_batch,
+    load_adversarial_battery,
+    save_adversarial_graph,
 )
 from src.kernel.invariants_fast import compute_tier1
 from src.kernel.lemma_bank import LemmaBank
+from src.kernel.literature import LiteratureIndex
 from src.kernel.predicates import check_predicate
 from src.kernel.tactics import ProofEnv
 from src.model.transformer import CROPModelConfig, CROPTransformer
@@ -602,6 +607,10 @@ def render_discovery_markdown(
             )
             if ex.get("saliency_drivers"):
                 lines.append(f"- **Key spectral/structural drivers**: {', '.join(ex['saliency_drivers'])}")
+        if rec.get("novelty"):
+            nov = rec["novelty"]
+            ref = f" ({nov['reference_id']})" if nov.get("reference_id") else ""
+            lines.append(f"- **Literature status**: `{nov.get('novelty_tag', 'NOVEL_CANDIDATE')}`{ref} — {nov.get('note', '')}")
         if rec.get("pipeline_trace"):
             lines.append("- **Verification trace**: " + " → ".join(rec["pipeline_trace"]))
         lines.append("")
@@ -648,6 +657,7 @@ def run_discovery_loop(
     stop_event: threading.Event | None = None,
     on_event: Callable[[dict[str, Any]], None] | None = None,
     use_loaded_model: CROPTransformer | None = None,
+    blacklist_hashes: set[str] | None = None,
 ) -> dict[str, Any]:
     """Continuously propose, screen, prove/refute, score, and log verified discoveries."""
     t0 = time.perf_counter()
@@ -655,6 +665,7 @@ def run_discovery_loop(
     disc_dir = Path(discoveries_dir)
     disc_dir.mkdir(parents=True, exist_ok=True)
     master_log_path = disc_dir / "discoveries_master_log.jsonl"
+    adv_path = disc_dir.parent / "adversarial_battery.g6"
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     math_model = (
@@ -665,11 +676,29 @@ def run_discovery_loop(
     lemma_bank = LemmaBank()
     lemma_bank.load_discoveries_dir(disc_dir)
     seen = _load_seen_hashes(disc_dir)
+    if blacklist_hashes:
+        seen.update(blacklist_hashes)
+    else:
+        bench_file = Path(__file__).resolve().parents[2] / "benchmarks" / "crop_bench_v1.json"
+        if bench_file.is_file():
+            try:
+                braw = json.loads(bench_file.read_text(encoding="utf-8"))
+                for sec_key in ("proof_items", "refute_items", "calibration_items"):
+                    for item in braw.get(sec_key, []):
+                        sp = parse_relation_prefix(item["prefix_tokens"], graph_class=item["graph_class"])
+                        seen.add(ast_hash(sp))
+            except (OSError, json.JSONDecodeError, KeyError, DSLParseError):
+                pass
 
     rng = np.random.default_rng(seed)
     cls_list = tuple(graph_classes) or _DEFAULT_DISCOVERY_CLASSES
     battery = build_screening_battery(seed=seed, target_size=128)
+    adv_graphs = load_adversarial_battery(adv_path, max_graphs=64)
+    if adv_graphs:
+        battery.extend(adv_graphs)
     deep_battery = build_deep_extremal_battery(seed=seed)
+    asym_battery = build_asymptotic_parametric_battery()
+    lit_index = LiteratureIndex()
     dalmatian = _DalmatianProposer(battery, cls_list)
     near_miss_pool: deque[tuple[ConjectureSpec, float]] = deque(maxlen=64)
     loose_pool: deque[tuple[ConjectureSpec, float]] = deque(maxlen=64)
@@ -1008,6 +1037,7 @@ def run_discovery_loop(
                 if len(battery) < 256:
                     battery.append(ref_res.graph)
                     dalmatian.add_graph(ref_res.graph, cls_list)
+                save_adversarial_graph(ref_res.graph, adv_path)
                 score = _score_discovery(
                     status="disproved_cerl",
                     complexity=base["ast_complexity"],
@@ -1080,10 +1110,11 @@ def run_discovery_loop(
             best_gap = float(max(ext_res.best_margin, screen_sharpness))
             survived_deep = False
             deep_refuted = False
-            if abs(best_gap) <= 1.0 and deep_battery:
-                deep_res = evaluate_batch(spec, deep_battery, eps=1e-7)
+            deep_pool = [g for g in deep_battery if g.number_of_nodes() <= 16] if uses_tier2(spec) else deep_battery
+            if abs(best_gap) <= 1.0 and deep_pool:
+                deep_res = evaluate_batch(spec, deep_pool, eps=1e-7)
                 deep_viol = [
-                    (g, r) for g, r in zip(deep_battery, deep_res, strict=True) if r.valid and r.is_counterexample
+                    (g, r) for g, r in zip(deep_pool, deep_res, strict=True) if r.valid and r.is_counterexample
                 ]
                 if deep_viol:
                     g_deep, _r_deep = min(deep_viol, key=lambda pair: pair[0].number_of_nodes())
@@ -1098,6 +1129,7 @@ def run_discovery_loop(
                         if len(battery) < 256:
                             battery.append(g_deep)
                             dalmatian.add_graph(g_deep, cls_list)
+                        save_adversarial_graph(g_deep, adv_path)
                         score = _score_discovery(
                             status="disproved_cerl",
                             complexity=base["ast_complexity"],
@@ -1157,11 +1189,139 @@ def run_discovery_loop(
                     time.sleep(cooldown_ms / 1000.0)
                 continue
 
+            # Asymptotic parametric scaling sweep (n=32..100) + Stage-2 Deep Prover on sharpest survivors
+            if (
+                not uses_tier2(spec)
+                and abs(best_gap) <= 0.5
+                and asym_battery
+                and not _should_stop()
+                and time.perf_counter() < deadline
+            ):
+                asym_res = evaluate_batch(spec, asym_battery, eps=1e-7)
+                asym_viol = [
+                    (g, r) for g, r in zip(asym_battery, asym_res, strict=True) if r.valid and r.is_counterexample
+                ]
+                if asym_viol:
+                    g_as, _r_as = min(asym_viol, key=lambda pair: pair[0].number_of_nodes())
+                    verdict_a = audit_counterexample(spec, g_as, eps=1e-9)
+                    if verdict_a.verified:
+                        n_ce = g_as.number_of_nodes()
+                        ce_m = float(verdict_a.margin_50dp)
+                        if 0.0 < ce_m < 0.5 and spec.relation in {"LEQ", "LT"}:
+                            near_miss_pool.append((spec, ce_m))
+                        score = _score_discovery(
+                            status="disproved_cerl",
+                            complexity=base["ast_complexity"],
+                            graph_class=spec.graph_class,
+                            ce_nodes=n_ce,
+                            ce_margin=ce_m,
+                        )
+                        trace.append(f"Refuted on asymptotic n<=100 parametric family ({verdict_a.graph6}, n={n_ce})")
+                        _append_jsonl(
+                            disc_dir / "disproved.jsonl",
+                            {**base, "graph6": verdict_a.graph6, "margin_50dp": verdict_a.margin_50dp, "source": "autonomous_discover_asym100"},
+                        )
+                        master_row = {
+                            **base,
+                            "timestamp_utc": datetime.now(UTC).isoformat(),
+                            "status": "disproved_cerl",
+                            "tier": proposal_origin,
+                            "interestingness_score": score,
+                            "pipeline_trace": trace,
+                            "counterexample": {
+                                "graph6": verdict_a.graph6,
+                                "num_nodes": n_ce,
+                                "num_edges": g_as.number_of_edges(),
+                                "named_graph": None,
+                                "margin_50dp": verdict_a.margin_50dp,
+                                "generations_used": 0,
+                                "discovery_method": "asymptotic_100",
+                            },
+                        }
+                        _append_jsonl(master_log_path, master_row)
+                        master_records.append(master_row)
+                        stats["disproved"] += 1
+                        stats["disproved_cerl"] += 1
+                        _emit({"stage": "discovered", "record": master_row, "stats": dict(stats)})
+                        if console is not None:
+                            console.print(
+                                f"[dim]#{stats['candidates_tested']:04d} | {_fmt_duration(elapsed_now)} | {rate:.1f}/m[/dim] "
+                                f"[magenta bold]ASYM CE (n={n_ce})[/magenta bold] [cyan]score={score:>5.1f}[/cyan]  {pretty_stmt}"
+                            )
+                        if cooldown_ms > 0:
+                            time.sleep(cooldown_ms / 1000.0)
+                        continue
+                else:
+                    trace.append(f"Survived asymptotic parametric scaling up to n=100 ({len(asym_battery)} graphs)")
+
+            if (
+                spec.relation in {"LEQ", "LT"}
+                and abs(best_gap) <= 0.15
+                and not _should_stop()
+                and (deadline - time.perf_counter()) > 6.5
+            ):
+                deep_proof = prover.prove(spec, simulations=400, timeout_sec=6.0, stop_event=stop_event)
+                if deep_proof.proved:
+                    env_dp = ProofEnv(spec)
+                    if all(env_dp.step(tac).valid for tac in deep_proof.tactics) and env_dp.done:
+                        promoted = lemma_bank.promote_if_useful(
+                            spec, deep_proof.tactics, source_id=cid, persist_path=disc_dir / "lemma_bank.jsonl"
+                        )
+                        if promoted:
+                            stats["lemmas_promoted"] += 1
+                            proved_specs_cache.append(spec)
+                        human_steps = _human_proof_trace(spec, deep_proof.tactics)
+                        score = _score_discovery(
+                            status="proved",
+                            complexity=base["ast_complexity"],
+                            graph_class=spec.graph_class,
+                            proof_steps=len(deep_proof.tactics),
+                            sharpness_gap=best_gap,
+                        )
+                        novelty_info = lit_index.classify_novelty(spec, battery)
+                        trace.append(f"Stage-2 Deep Prover closed proof in {len(deep_proof.tactics)} verified step(s)")
+                        _append_jsonl(
+                            disc_dir / "created_and_proved.jsonl",
+                            {**base, "tactics": list(deep_proof.tactics), "source": "autonomous_discover_deep_prover"},
+                        )
+                        master_row = {
+                            **base,
+                            "timestamp_utc": datetime.now(UTC).isoformat(),
+                            "status": "proved",
+                            "tier": proposal_origin,
+                            "interestingness_score": score,
+                            "novelty": novelty_info,
+                            "pipeline_trace": trace,
+                            "proof": {
+                                "proved_in_steps": len(deep_proof.tactics),
+                                "tactics": list(deep_proof.tactics),
+                                "human_steps": human_steps,
+                                "promoted_to_lemma_bank": promoted,
+                                "sharpness_gap": round(best_gap, 6),
+                            },
+                        }
+                        _append_jsonl(master_log_path, master_row)
+                        master_records.append(master_row)
+                        stats["proved"] += 1
+                        stats["lemma_bank_size"] = len(lemma_bank)
+                        _emit({"stage": "discovered", "record": master_row, "stats": dict(stats)})
+                        if console is not None:
+                            promo_tag = " [yellow]+LEMMA[/yellow]" if promoted else ""
+                            console.print(
+                                f"[dim]#{stats['candidates_tested']:04d} | {_fmt_duration(elapsed_now)} | {rate:.1f}/m[/dim] "
+                                f"[green bold]DEEP PROVED ({len(deep_proof.tactics)} steps)[/green bold]{promo_tag} "
+                                f"[cyan]score={score:>5.1f}[/cyan]  {pretty_stmt}"
+                            )
+                        if cooldown_ms > 0:
+                            time.sleep(cooldown_ms / 1000.0)
+                        continue
+
             if best_gap < -1.0 and spec.relation in {"LEQ", "LT"}:
                 loose_pool.append((spec, best_gap))
 
             top0 = ext_res.top_graphs[0] if ext_res.top_graphs else {}
             saliency_human = [_HUMAN_INV_NAME.get(k, k) for k, _ in ext_res.saliency_ranking[:3]]
+            novelty_info = lit_index.classify_novelty(spec, battery)
             score = _score_discovery(
                 status="unbroken_extremal",
                 complexity=base["ast_complexity"],
@@ -1189,6 +1349,7 @@ def run_discovery_loop(
                 "status": "unbroken_extremal",
                 "tier": proposal_origin,
                 "interestingness_score": score,
+                "novelty": novelty_info,
                 "pipeline_trace": trace,
                 "extremal": {
                     "best_margin": round(float(best_gap), 6),

@@ -126,3 +126,53 @@ def test_new_classical_bounds_sound_across_500_graphs() -> None:
             assert tac in env.legal_actions(), f"{tac} missing on {cls_tok} {prefix} (goal={env.goal})"
             assert env.step(tac).valid
         assert env.done, f"Failed to close sound bound {cls_tok} {prefix}"
+
+
+def test_phase_a_am_gm_nosal_smith_and_lemma_rewrite() -> None:
+    """Verify Phase A tactics (AM-GM, Nosal, Smith lambda_2>=0, mu_n<=n) and LemmaBank rewrite."""
+    from src.kernel.evaluator import build_screening_battery, evaluate_batch
+    from src.kernel.lemma_bank import LemmaBank
+
+    battery = build_screening_battery(seed=42, target_size=250)
+    phase_a_cases: list[tuple[list[str], str, list[str]]] = [
+        (["LEQ", "MUL", "C_2", "SQRT", "MUL", "D_MIN", "D_MAX", "ADD", "D_MIN", "D_MAX"], "CLASS_CONN", ["TAC_AM_GM", "TAC_CLOSE_DOMAIN"]),
+        (["LEQ", "LAM_1", "SQRT", "M"], "CLASS_TRIFREE", ["TAC_TRANSITIVE_UB", "TAC_CLOSE_DOMAIN"]),
+        (["LEQ", "LAM_1", "SQRT", "M"], "CLASS_BIP", ["TAC_TRANSITIVE_UB", "TAC_CLOSE_DOMAIN"]),
+        (["LEQ", "C_0", "LAM_2"], "CLASS_TREE", ["TAC_CLOSE_DOMAIN"]),
+        (["LEQ", "C_0", "LAM_2"], "CLASS_BIP", ["TAC_CLOSE_DOMAIN"]),
+        (["LEQ", "C_0", "LAM_2"], "CLASS_TRIFREE", ["TAC_CLOSE_DOMAIN"]),
+        (["LEQ", "MU_N", "N"], "CLASS_CONN", ["TAC_TRANSITIVE_UB", "TAC_CLOSE_DOMAIN"]),
+    ]
+
+    for prefix, cls_tok, plan in phase_a_cases:
+        spec = parse_relation_prefix(prefix, graph_class=cls_tok)
+        res = evaluate_batch(spec, battery, eps=1e-7)
+        ce = [r for r in res if r.valid and r.is_counterexample]
+        assert not ce, f"Unsound Phase A bound {cls_tok} {prefix} refuted!"
+        env = ProofEnv(spec)
+        for tac in plan:
+            assert tac in env.legal_actions(), f"{tac} missing on {cls_tok} {prefix} (goal={env.goal})"
+            assert env.step(tac).valid
+        assert env.done, f"Failed to close Phase A bound {cls_tok} {prefix}"
+
+    # Verify subexpression rewriting via LemmaBank
+    bank = LemmaBank()
+    lemma_spec = parse_relation_prefix(["LEQ", "M", "N"], graph_class="CLASS_TREE")
+    bank.register(lemma_spec, source_id="L_TREE_MN")
+    target_spec = parse_relation_prefix(["LEQ", "MUL", "C_2", "M", "ADD", "MUL", "C_2", "N", "C_1"], graph_class="CLASS_TREE")
+    target_env = ProofEnv(target_spec)
+    rewritten = bank.try_rewrite_goal(target_env.goal, target_env.symbols, "CLASS_TREE")
+    assert rewritten is not None
+    new_goal, lemma_id = rewritten
+    assert lemma_id == "L_TREE_MN"
+    assert int(new_goal) == 1
+
+    # Regression check: transposition table must safely handle history-capped actions like TAC_AM_GM
+    from src.search.mcts_prover import MCTSProver
+
+    prover = MCTSProver(model=None, timeout_sec=1.5, seed=42)
+    mcts_res = prover.prove(
+        parse_relation_prefix(["LEQ", "MUL", "D_MIN", "RAD", "ENERGY"], graph_class="CLASS_CONN"),
+        simulations=120,
+    )
+    assert isinstance(mcts_res.proved, bool)
