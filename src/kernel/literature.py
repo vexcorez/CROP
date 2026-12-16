@@ -13,6 +13,7 @@ import numpy as np
 from src.dsl.ast_nodes import ConjectureSpec, DSLParseError
 from src.dsl.tokenizer import ast_hash, parse_relation_prefix
 from src.kernel.evaluator import evaluate_batch
+from src.kernel.tactics import ProofEnv
 
 
 @dataclass(frozen=True)
@@ -111,11 +112,53 @@ class LiteratureIndex:
                     "note": entry.citation or f"Matches {entry.ref_id}",
                 }
 
-        if not battery or spec.relation not in {"LEQ", "LT"} or spec.lhs.children:
+        if not battery or spec.relation not in {"LEQ", "LT"}:
             return {
                 "novelty_tag": "NOVEL_CANDIDATE",
                 "reference_id": None,
                 "note": "No matching upper-bound baseline in Known-Literature Index",
+            }
+
+        # Domain-positivity check catches tautological compound shifts (e.g., lam_1 - lam_2 <= lam_1 on trees/bip)
+        try:
+            env = ProofEnv(spec)
+            if "TAC_CLOSE_DOMAIN" in env.legal_actions() and env.step("TAC_CLOSE_DOMAIN").done:
+                return {
+                    "novelty_tag": "IMPLIED",
+                    "reference_id": "DOMAIN_AXIOM",
+                    "note": "Trivial domain consequence (closes in 1 ProofEnv step)",
+                }
+        except ValueError:
+            pass
+
+        if spec.lhs.children:
+            # General compound-AST dominance check: RHS_cand - LHS_cand >= RHS_lit - LHS_lit everywhere on battery
+            cand_res_c = evaluate_batch(spec, battery, eps=1e-7)
+            cand_gaps = np.array(
+                [float(r.rhs_val - r.lhs_val) if r.valid else float("nan") for r in cand_res_c],
+                dtype=np.float64,
+            )
+            valid_c = ~np.isnan(cand_gaps)
+            if np.any(valid_c):
+                for entry in self.entries:
+                    if not _class_compatible(entry.graph_class, spec.graph_class):
+                        continue
+                    e_res = evaluate_batch(entry.spec, battery, eps=1e-7)
+                    e_gaps = np.array(
+                        [float(r.rhs_val - r.lhs_val) if r.valid else float("nan") for r in e_res],
+                        dtype=np.float64,
+                    )
+                    both = valid_c & (~np.isnan(e_gaps))
+                    if np.any(both) and bool(np.all(cand_gaps[both] >= e_gaps[both] - 1e-6)):
+                        return {
+                            "novelty_tag": "IMPLIED",
+                            "reference_id": entry.ref_id,
+                            "note": f"Compound gap dominated by {entry.ref_id} ({entry.citation})",
+                        }
+            return {
+                "novelty_tag": "NOVEL_CANDIDATE",
+                "reference_id": None,
+                "note": "No dominating classical baseline found for compound expression",
             }
 
         cand_lhs_tok = spec.lhs.token

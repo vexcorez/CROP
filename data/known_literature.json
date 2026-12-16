@@ -144,6 +144,54 @@
       "citation": "First Zagreb Cauchy-Schwarz bound: M_1(G) >= 4*m^2/n",
       "graph_class": "CLASS_CONN",
       "prefix_tokens": ["LEQ", "DIV", "MUL", "C_4", "POW2", "M", "N", "ZAGREB_1"]
+    },
+    {
+      "id": "LIT_diam_le_m",
+      "citation": "Spanning-tree path bound: D(G) <= m",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "DIAM", "M"]
+    },
+    {
+      "id": "LIT_lamn_le_lam2",
+      "citation": "Eigenvalue ordering: lambda_n <= lambda_2",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "LAM_N", "LAM_2"]
+    },
+    {
+      "id": "LIT_lam2_le_lam1",
+      "citation": "Eigenvalue ordering: lambda_2 <= lambda_1",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "LAM_2", "LAM_1"]
+    },
+    {
+      "id": "LIT_dmax_le_m",
+      "citation": "Trivial edge degree bound: Delta <= m",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "D_MAX", "M"]
+    },
+    {
+      "id": "LIT_dmin_le_m",
+      "citation": "Trivial edge degree bound: delta <= m",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "D_MIN", "M"]
+    },
+    {
+      "id": "LIT_harmonic_le_m",
+      "citation": "Edge harmonic cap: H(G) <= m",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "HARMONIC", "M"]
+    },
+    {
+      "id": "LIT_randic_le_m",
+      "citation": "Edge Randic cap: R(G) <= m",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "RANDIC", "M"]
+    },
+    {
+      "id": "LIT_edge_complete",
+      "citation": "Simple graph edge cap: m <= n*(n-1)/2",
+      "graph_class": "CLASS_CONN",
+      "prefix_tokens": ["LEQ", "M", "DIV", "MUL", "N", "SUB", "N", "C_1", "C_2"]
     }
   ]
 }

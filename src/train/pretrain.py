@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import torch
+import torch.nn.functional as F
 import yaml
 
 from src.dsl.ast_nodes import DSLParseError
@@ -54,19 +55,24 @@ def _sample_multitask_batch(
     lm_pool = dataset["lm_samples"]
     prove_pool = dataset["prove_samples"]
     edge_pool = dataset["edge_samples"]
+    value_pool = dataset.get("value_samples", [])
 
     n_lm = max(1, batch_size // 3)
     n_prove = max(1, batch_size // 3)
     n_edge = max(1, batch_size - n_lm - n_prove)
 
-    lm_idx = torch.randint(0, len(lm_pool), (n_lm,), generator=rng).tolist()
-    prove_idx = torch.randint(0, len(prove_pool), (n_prove,), generator=rng).tolist()
-    edge_idx = torch.randint(0, len(edge_pool), (n_edge,), generator=rng).tolist()
+    lm_idx = torch.randint(0, len(lm_pool), (n_lm,), generator=rng).tolist() if lm_pool else []
+    prove_idx = torch.randint(0, len(prove_pool), (n_prove,), generator=rng).tolist() if prove_pool else []
+    edge_idx = torch.randint(0, len(edge_pool), (n_edge,), generator=rng).tolist() if edge_pool else []
 
-    lm_seqs = [lm_pool[i]["input_ids"] for i in lm_idx]
-    prove_seqs = [prove_pool[i]["input_ids"] for i in prove_idx]
-    tactic_targets = torch.tensor([prove_pool[i]["tactic_idx"] for i in prove_idx], dtype=torch.long)
-    prove_values = torch.tensor([prove_pool[i]["value"] for i in prove_idx], dtype=torch.float32)
+    out_batch: dict[str, Any] = {}
+    if lm_idx:
+        out_batch["lm_input_ids"] = _pad_sequences([lm_pool[i]["input_ids"] for i in lm_idx])
+    if prove_idx:
+        out_batch["prove_input_ids"] = _pad_sequences([prove_pool[i]["input_ids"] for i in prove_idx])
+        out_batch["tactic_targets"] = torch.tensor([prove_pool[i]["tactic_idx"] for i in prove_idx], dtype=torch.long)
+        if not value_pool:
+            out_batch["prove_values"] = torch.tensor([prove_pool[i]["value"] for i in prove_idx], dtype=torch.float32)
 
     grouped_edge: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for i in edge_idx:
@@ -75,24 +81,25 @@ def _sample_multitask_batch(
 
     edge_batches: list[dict[str, Any]] = []
     for n_nodes, items in grouped_edge.items():
-        edge_batches.append(
-            {
-                "input_ids": _pad_sequences([it["input_ids"] for it in items]),
-                "adj_target": torch.stack(
-                    [_edges_to_adj_tensor(n_nodes, it["edges"]) for it in items], dim=0
-                ),
-                "num_nodes": n_nodes,
-                "values": torch.tensor([it["value"] for it in items], dtype=torch.float32),
-            }
-        )
+        eb: dict[str, Any] = {
+            "input_ids": _pad_sequences([it["input_ids"] for it in items]),
+            "adj_target": torch.stack(
+                [_edges_to_adj_tensor(n_nodes, it["edges"]) for it in items], dim=0
+            ),
+            "num_nodes": n_nodes,
+        }
+        if not value_pool:
+            eb["values"] = torch.tensor([it["value"] for it in items], dtype=torch.float32)
+        edge_batches.append(eb)
+    if edge_batches:
+        out_batch["edge_batches"] = edge_batches
 
-    return {
-        "lm_input_ids": _pad_sequences(lm_seqs),
-        "prove_input_ids": _pad_sequences(prove_seqs),
-        "tactic_targets": tactic_targets,
-        "prove_values": prove_values,
-        "edge_batches": edge_batches,
-    }
+    if value_pool:
+        v_idx = torch.randint(0, len(value_pool), (batch_size,), generator=rng).tolist()
+        out_batch["value_input_ids"] = _pad_sequences([value_pool[i]["input_ids"] for i in v_idx])
+        out_batch["value_targets"] = torch.tensor([value_pool[i]["value"] for i in v_idx], dtype=torch.float32)
+
+    return out_batch
 
 
 @torch.no_grad()
@@ -240,6 +247,13 @@ def run_pretrain(
                     loss, m = compute_multitask_loss(model, batch, loss_weights)
             else:
                 loss, m = compute_multitask_loss(model, batch, loss_weights)
+
+            if "prove_input_ids" in batch and batch["prove_input_ids"].numel() > 0:
+                p_in = batch["prove_input_ids"].to(device)
+                p_out = model(p_in, attention_mask=p_in.ne(0), is_causal=False)
+                probs = F.softmax(p_out.tactic_logits.float(), dim=-1).clamp(min=1e-9)
+                ent = -(probs * probs.log()).sum(dim=-1).mean()
+                loss = loss - 0.01 * ent
 
             scaled = loss / float(grad_accum)
             scaled.backward()

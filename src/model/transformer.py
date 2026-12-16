@@ -178,8 +178,10 @@ class CROPTransformer(nn.Module):
         temperature: float = 0.95,
         top_p: float = 0.92,
         generator: torch.Generator | None = None,
+        grammar_mask: bool = True,
+        allow_tier2: bool = False,
     ) -> list[int]:
-        """Autoregressively sample a [CONJECTURE] token ID sequence."""
+        """Autoregressively sample a [CONJECTURE] token ID sequence with optional prefix-arity grammar mask."""
         was_training = self.training
         self.eval()
         try:
@@ -192,6 +194,18 @@ class CROPTransformer(nn.Module):
             sep_id = vocab["SEP"]["id"]
             eos_id = vocab["EOS"]["id"]
 
+            id_arity: dict[int, int] = {int(m["id"]): int(m.get("arity", 0)) for m in vocab.values()}
+            rel_ids = [int(vocab["LEQ"]["id"]), int(vocab["LT"]["id"])]
+            unary_ids = [int(m["id"]) for m in vocab.values() if m.get("category") == "unary_op"]
+            binary_ids = [int(m["id"]) for m in vocab.values() if m.get("category") == "binary_op"]
+            leaf_cats = {"inv_tier1", "constant"} | ({"inv_tier2"} if allow_tier2 else set())
+            forbidden_leaves = {"TRIANGLES"} if class_token in {"CLASS_TREE", "CLASS_BIP", "CLASS_TRIFREE"} else set()
+            leaf_ids = [
+                int(m["id"])
+                for tok, m in vocab.items()
+                if m.get("category") in leaf_cats and tok not in forbidden_leaves
+            ]
+
             device = self.tok_emb.weight.device
             seq = torch.tensor(
                 [[bos_id, mode_id, cls_id, sep_id]],
@@ -199,12 +213,36 @@ class CROPTransformer(nn.Module):
                 device=device,
             )
             max_len = min(self.config.max_seq_len, seq.shape[1] + max_new_tokens)
+            open_slots = 0
+            unary_run = 0
+            emitted_rel = False
 
-            for _ in range(max_new_tokens):
-                if seq.shape[1] >= max_len:
+            for _step in range(max_new_tokens):
+                rem_slots = max_len - int(seq.shape[1])
+                if rem_slots <= 0:
                     break
+                if grammar_mask and emitted_rel and open_slots == 0:
+                    next_tok = torch.tensor([[eos_id]], dtype=torch.long, device=device)
+                    seq = torch.cat([seq, next_tok], dim=1)
+                    break
+
                 out = self.forward(seq, is_causal=True)
                 next_logits = out.lm_logits[:, -1, :].float()
+
+                if grammar_mask:
+                    allowed: list[int]
+                    if not emitted_rel:
+                        allowed = rel_ids
+                    else:
+                        rem_after = rem_slots - 1
+                        allowed = list(leaf_ids)
+                        if rem_after >= open_slots + 1 and unary_run < 2:
+                            allowed.extend(unary_ids)
+                        if rem_after >= open_slots + 2 and open_slots <= 5:
+                            allowed.extend(binary_ids)
+                    mask = torch.full_like(next_logits, float("-inf"))
+                    mask[:, allowed] = 0.0
+                    next_logits = next_logits + mask
 
                 if temperature <= 0.0:
                     next_id = int(torch.argmax(next_logits, dim=-1).item())
@@ -226,6 +264,14 @@ class CROPTransformer(nn.Module):
                 seq = torch.cat([seq, next_tok], dim=1)
                 if next_id == eos_id:
                     break
+                if grammar_mask:
+                    arity = id_arity.get(next_id, 0)
+                    if not emitted_rel:
+                        emitted_rel = True
+                        open_slots = 2
+                    else:
+                        open_slots += arity - 1
+                        unary_run = unary_run + 1 if arity == 1 else 0
 
             return [int(x) for x in seq[0].tolist()]
         finally:

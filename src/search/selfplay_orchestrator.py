@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import time
 from collections import defaultdict, deque
@@ -13,6 +14,7 @@ import networkx as nx
 import numpy as np
 import sympy
 import torch
+import torch.nn.functional as F
 import yaml
 
 from src.dsl.ast_nodes import ConjectureSpec, DSLParseError
@@ -28,6 +30,7 @@ from src.dsl.tokenizer import (
 )
 from src.kernel.evaluator import (
     audit_counterexample,
+    build_asymptotic_parametric_battery,
     build_screening_battery,
     evaluate_batch,
 )
@@ -234,6 +237,7 @@ class SelfPlayOrchestrator:
         targets_path: str | Path = "data/open_conjectures/targets.json",
         train_narrator: bool = False,
         narrator_model: NarratorTransformer | None = None,
+        battery_size: int = 500,
     ) -> None:
         self.model = model
         self.cfg = selfplay_cfg.get("selfplay", selfplay_cfg)
@@ -293,8 +297,15 @@ class SelfPlayOrchestrator:
             seed=seed,
             lemma_bank=self.lemma_bank,
         )
-        self.battery = build_screening_battery(seed=seed, target_size=500)
-        self.seen_hashes: set[str] = set()
+        self.battery = build_screening_battery(seed=seed, target_size=battery_size)
+        self.asym_battery = build_asymptotic_parametric_battery() if battery_size >= 100 else []
+        from src.eval.benchmark_arena import load_bench_blacklist
+
+        self.bench_blacklist = load_bench_blacklist()
+        self.seen_hashes: set[str] = set(self.bench_blacklist)
+        self.pos_value_pool: deque[list[int]] = deque(maxlen=4000)
+        self.neg_value_pool: deque[list[int]] = deque(maxlen=4000)
+        self.best_bench_score: float = -1.0
 
         self.train_narrator = train_narrator
         self.narrator_tokenizer: NarratorTokenizer | None = None
@@ -326,6 +337,8 @@ class SelfPlayOrchestrator:
             if mode == "benchmark" and grp not in {"benchmark_true", "benchmark_refutable"}:
                 continue
             spec = parse_relation_prefix(entry["prefix_tokens"], graph_class=entry["graph_class"])
+            if ast_hash(spec) in self.bench_blacklist:
+                continue
             candidates.append(
                 {
                     "id": entry["id"],
@@ -534,13 +547,26 @@ class SelfPlayOrchestrator:
                             ce_graph = g
                             ce_verdict = verdict
 
-                # Stage 3: RL Refuter if survivor passed Stage 2
+                # Asymptotic parametric sweep (n=32..100) before expensive CE-RL search
+                if not dry_run and not uses_tier2(spec) and self.asym_battery:
+                    asym_res = evaluate_batch(spec, self.asym_battery, eps=1e-7)
+                    for g, r in zip(self.asym_battery, asym_res, strict=True):
+                        if r.valid and r.is_counterexample and r.margin > worst_margin:
+                            verdict = audit_counterexample(spec, g, eps=1e-9)
+                            if verdict.verified:
+                                worst_margin = r.margin
+                                ce_graph = g
+                                ce_verdict = verdict
+                                break
+
+                # Stage 3: RL Refuter + Hybrid MCMC if survivor passed Stage 2 & asymptotic check
                 if ce_graph is None:
                     ref_res = self.refuter.refute(
                         spec,
                         node_schedule=node_schedule,
                         exclude_graph6=list(excl),
                         max_generations=max_gens,
+                        hybrid_mcmc=not dry_run,
                     )
                     if ref_res.refuted and ref_res.graph is not None and ref_res.audit_verdict is not None:
                         ce_graph = ref_res.graph
@@ -550,7 +576,9 @@ class SelfPlayOrchestrator:
                 if ce_graph is not None and ce_verdict is not None:
                     disproved_cnt += 1
                     n_nodes, edges = _graph_to_edges(ce_graph)
-                    self.replay.add_edge(encode_conjecture(spec, mode="DISPROVE"), n_nodes, edges, value=-1.0)
+                    if 3 <= n_nodes <= 32:
+                        self.replay.add_edge(encode_conjecture(spec, mode="DISPROVE"), n_nodes, edges, value=-1.0)
+                    self.neg_value_pool.append(encode_conjecture(spec, mode="PROVE"))
                     rec = {
                         "id": cand["id"],
                         "group": cand["group"],
@@ -599,6 +627,7 @@ class SelfPlayOrchestrator:
                     proved_cnt += 1
                     self.lemma_bank.register(spec, source_id=str(cand["id"]))
                     self.replay.add_lm(encode_conjecture(spec, mode="CONJECTURE"))
+                    self.pos_value_pool.append(encode_conjecture(spec, mode="PROVE"))
                     for ex in proof_res.training_examples:
                         self.replay.add_prove(ex["input_ids"], ex["policy_target"], ex["value"])
                     rec = {
@@ -634,14 +663,31 @@ class SelfPlayOrchestrator:
                 losses: list[float] = []
                 for _ in range(grad_steps):
                     batch = self.replay.sample_batch(batch_size, self.rng)
+                    if self.pos_value_pool and self.neg_value_pool:
+                        batch.pop("prove_values", None)
+                        for eb in batch.get("edge_batches", []):
+                            eb.pop("values", None)
+                        half_v = max(1, batch_size // 2)
+                        p_idx = self.rng.integers(0, len(self.pos_value_pool), size=min(half_v, len(self.pos_value_pool)))
+                        n_idx = self.rng.integers(0, len(self.neg_value_pool), size=min(half_v, len(self.neg_value_pool)))
+                        v_seqs = [self.pos_value_pool[int(i)] for i in p_idx] + [self.neg_value_pool[int(i)] for i in n_idx]
+                        v_targs = [1.0] * len(p_idx) + [-1.0] * len(n_idx)
+                        batch["value_input_ids"] = _pad_sequences(v_seqs)
+                        batch["value_targets"] = torch.tensor(v_targs, dtype=torch.float32)
                     if not batch:
                         continue
                     self.optimizer.zero_grad(set_to_none=True)
+                    loss_w = {"lm_conjecture": 0.6, "tactic_policy": 1.5, "edge_policy": 0.8, "value_mse": 2.5}
                     if use_amp:
                         with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                            loss, _ = compute_multitask_loss(self.model, batch)
+                            loss, _ = compute_multitask_loss(self.model, batch, loss_weights=loss_w)
                     else:
-                        loss, _ = compute_multitask_loss(self.model, batch)
+                        loss, _ = compute_multitask_loss(self.model, batch, loss_weights=loss_w)
+                    if "prove_input_ids" in batch and batch["prove_input_ids"].numel() > 0:
+                        p_in = batch["prove_input_ids"].to(self.device)
+                        p_out = self.model(p_in, attention_mask=p_in.ne(0), is_causal=False)
+                        probs = F.softmax(p_out.tactic_logits.float(), dim=-1).clamp(min=1e-9)
+                        loss = loss - 0.01 * (-(probs * probs.log()).sum(dim=-1).mean())
                     loss.backward()
                     torch.nn.utils.clip_grad_norm_(self.model.parameters(), 1.0)
                     self.optimizer.step()
@@ -677,6 +723,31 @@ class SelfPlayOrchestrator:
                 if n_losses:
                     narrator_loss_val = float(np.mean(n_losses))
 
+            bench_eval: dict[str, Any] | None = None
+            promoted_best = True
+            if not dry_run:
+                from src.eval.benchmark_arena import evaluate_checkpoint
+
+                bench_eval = evaluate_checkpoint(
+                    None,
+                    bench_path="benchmarks/crop_bench_v1.json",
+                    seed=int(self.cfg.get("seed", 42)),
+                    loaded_model=self.model,
+                )
+                cand_score = float(bench_eval["total_score"])
+                promoted_best = bool(bench_eval["passed_hard_gates"]) and cand_score >= self.best_bench_score
+                if promoted_best:
+                    self.best_bench_score = cand_score
+                    save_checkpoint(
+                        self.ckpt_dir / "best_champion.pt",
+                        self.model,
+                        optimizer=self.optimizer,
+                        step=global_step,
+                        epoch=epoch + 1,
+                        extra={"bench": bench_eval, "replay_buffer": self.replay.state_dict()},
+                        update_latest=True,
+                    )
+
             ep_summary = {
                 "epoch": epoch + 1,
                 "global_step": global_step,
@@ -687,6 +758,9 @@ class SelfPlayOrchestrator:
                 "replay_size": len(self.replay),
                 "mean_loss": mean_loss,
                 "narrator_loss": narrator_loss_val,
+                "bench_score": bench_eval["total_score"] if bench_eval else None,
+                "bench_gate": bench_eval["passed_hard_gates"] if bench_eval else None,
+                "promoted_best": promoted_best,
             }
             epoch_summaries.append(ep_summary)
             _append_jsonl(self.ckpt_dir / "metrics.jsonl", ep_summary)
@@ -698,7 +772,12 @@ class SelfPlayOrchestrator:
                 step=global_step,
                 epoch=epoch + 1,
                 extra={"replay_buffer": self.replay.state_dict()},
+                update_latest=bool(dry_run),
             )
+            if not dry_run and not promoted_best and (self.ckpt_dir / "best_champion.pt").is_file():
+                # Restore best champion state so self-play doesn't drift off a collapsed/worse epoch
+                best_ckpt = torch.load(self.ckpt_dir / "best_champion.pt", map_location=self.device, weights_only=False)
+                self.model.load_state_dict(copy.deepcopy(strip_compiled_prefix(best_ckpt["model_state_dict"])))
             if self.train_narrator and self.narrator_model is not None and self.narrator_optimizer is not None and self.narrator_replay is not None:
                 save_checkpoint(
                     self.ckpt_dir / "narrator_latest.pt",

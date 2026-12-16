@@ -213,9 +213,11 @@ def _score_discovery(
     best_margin: float = -10.0,
     sharpness_gap: float | None = None,
     touch_count: int = 0,
+    nontrivial_touches: int = 0,
     survived_deep: bool = False,
+    novelty_tag: str | None = None,
 ) -> float:
-    """Rank discoveries by mathematical interestingness (0..99.9) without saturating at 99.0."""
+    """Rank discoveries by mathematical interestingness (0..99.9) without saturating on trivialities."""
     class_bonus = 5.0 if graph_class != "CLASS_CONN" else 0.0
     comp_pen = max(0.0, (complexity - 4) * 1.8)
     if status == "proved":
@@ -223,7 +225,10 @@ def _score_discovery(
             return round(float(np.clip(32.0 + class_bonus - comp_pen, 5.0, 38.0)), 2)
         tight_bonus = 16.0 * math.exp(-1.5 * abs(sharpness_gap if sharpness_gap is not None else 5.0))
         step_bonus = min(18.0, 5.0 * proof_steps)
-        return round(float(np.clip(56.0 + step_bonus + tight_bonus + class_bonus - comp_pen, 20.0, 97.5)), 2)
+        sc = float(np.clip(56.0 + step_bonus + tight_bonus + class_bonus - comp_pen, 20.0, 97.5))
+        if novelty_tag in {"KNOWN", "IMPLIED"}:
+            sc = min(sc, 55.0)
+        return round(sc, 2)
     if status == "disproved_cerl":
         near_miss_bonus = 26.0 * math.exp(-3.5 * max(0.0, ce_margin)) if ce_margin is not None else 4.0
         size_bonus = min(14.0, 1.5 * max(0, ce_nodes - 4))
@@ -231,9 +236,16 @@ def _score_discovery(
     if status == "disproved_screen":
         return round(float(np.clip(24.0 - 0.5 * screen_violations - 0.5 * comp_pen, 2.0, 28.0)), 2)
     sharp_bonus = 42.0 * math.exp(-2.2 * abs(best_margin))
-    touch_bonus = min(10.0, 3.0 * touch_count)
+    if nontrivial_touches <= 0:
+        sharp_bonus *= 0.6
+        touch_bonus = min(2.0, 1.0 * touch_count)
+    else:
+        touch_bonus = min(10.0, 3.0 * nontrivial_touches)
     deep_bonus = 8.0 if survived_deep else 0.0
-    return round(float(np.clip(34.0 + sharp_bonus + touch_bonus + deep_bonus + class_bonus - comp_pen, 15.0, 99.9)), 2)
+    sc = float(np.clip(34.0 + sharp_bonus + touch_bonus + deep_bonus + class_bonus - comp_pen, 15.0, 99.9))
+    if novelty_tag in {"KNOWN", "IMPLIED"}:
+        sc = min(sc, 55.0)
+    return round(sc, 2)
 
 
 _DALMATIAN_SCALES: tuple[tuple[str, float], ...] = (
@@ -922,6 +934,11 @@ def run_discovery_loop(
             valid_screen_margins = [float(r.margin) for r in screen_res if r.valid]
             screen_sharpness = max(valid_screen_margins) if valid_screen_margins else -10.0
             touch_count = sum(1 for m in valid_screen_margins if abs(m) <= 1e-5)
+            nontrivial_touches = sum(
+                1
+                for g, r in zip(battery, screen_res, strict=True)
+                if r.valid and g.number_of_nodes() >= 6 and abs(float(r.margin)) <= 1e-5
+            )
 
             trace.append(f"Passed {len(battery)}-graph extremal battery (0 violations, touches={touch_count})")
             if _should_stop() or time.perf_counter() >= deadline:
@@ -1181,6 +1198,14 @@ def run_discovery_loop(
                     if deep_margins:
                         best_gap = float(max(best_gap, max(deep_margins)))
                         touch_count = max(touch_count, sum(1 for m in deep_margins if abs(m) <= 1e-5))
+                        nontrivial_touches = max(
+                            nontrivial_touches,
+                            sum(
+                                1
+                                for g, r in zip(deep_battery, deep_res, strict=True)
+                                if r.valid and g.number_of_nodes() >= 6 and abs(float(r.margin)) <= 1e-5
+                            ),
+                        )
                     survived_deep = True
                     trace.append(f"Survived deep n<=30 extremal confirmation ({len(deep_battery)} graphs, touches={touch_count})")
 
@@ -1328,7 +1353,9 @@ def run_discovery_loop(
                 graph_class=spec.graph_class,
                 best_margin=best_gap,
                 touch_count=touch_count,
+                nontrivial_touches=nontrivial_touches,
                 survived_deep=survived_deep,
+                novelty_tag=str(novelty_info.get("novelty_tag", "")),
             )
             trace.append(f"Survived CE-RL search; extremal best gap = {best_gap:.4f} (touches={touch_count})")
             _append_jsonl(
