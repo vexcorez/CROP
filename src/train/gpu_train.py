@@ -118,6 +118,12 @@ def run_gpu_v3(
         seed=seed,
         dry_run=dry_run,
     )
+    print(
+        f"[gpu_train] device={device} baseline={baseline_eval['total_score']:.2f}/100 "
+        f"gate={'PASS' if baseline_eval['passed_hard_gates'] else baseline_eval['collapse_flags']} "
+        f"corpus={corpus['stats']}",
+        flush=True,
+    )
 
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=0.02)
     eff_steps = 3 if dry_run else max(1, phase1_steps)
@@ -210,6 +216,12 @@ def run_gpu_v3(
                     "passed_gates": ev["passed_hard_gates"],
                     "promoted": promoted,
                 }
+            )
+            print(
+                f"[gpu_train] step={step}/{eff_steps} loss={float(loss.detach().item()):.4f} "
+                f"bench={ev['total_score']:.2f}/100 gate={'PASS' if ev['passed_hard_gates'] else ev['collapse_flags']} "
+                f"promoted={promoted}",
+                flush=True,
             )
             model.train()
 
