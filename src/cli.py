@@ -29,6 +29,7 @@ from src.eval.benchmark_arena import (
     evaluate_checkpoint,
     run_ablation_suite,
 )
+from src.integrations.telegram_bot import run_telegram_bot
 from src.model.transformer import CROPModelConfig, CROPTransformer
 from src.narrator.model import NarratorConfig, NarratorTransformer
 from src.narrator.translator import NarratorBrain
@@ -182,6 +183,14 @@ def main(argv: list[str] | None = None) -> int:
     p_evo.add_argument("--summary-out", type=str, default="reports/evolve_12h_summary.md")
     p_evo.add_argument("--seed", type=int, default=42)
     p_evo.add_argument("--json", action="store_true")
+
+    p_tg = sub.add_parser("telegram", help="Run owner-locked Telegram bot remote bridge.")
+    p_tg.add_argument("--env-file", type=str, default=".env")
+    p_tg.add_argument("--state-path", type=str, default="data/telegram_state.json")
+    p_tg.add_argument("--weights", type=str, default="checkpoints/latest.pt")
+    p_tg.add_argument("--model-config", type=str, default="configs/model_20m.yaml")
+    p_tg.add_argument("--discoveries-dir", type=str, default="data/discoveries")
+    p_tg.add_argument("--bench-path", type=str, default="benchmarks/crop_bench_v1.json")
 
     args = parser.parse_args(argv)
 
@@ -400,6 +409,17 @@ def main(argv: list[str] | None = None) -> int:
             verbose=not args.json,
         )
         print(json.dumps(evo_res, indent=2))
+        return 0
+
+    if args.command == "telegram":
+        run_telegram_bot(
+            env_path=args.env_file,
+            state_path=args.state_path,
+            weights_path=args.weights,
+            model_config_path=args.model_config,
+            discoveries_dir=args.discoveries_dir,
+            bench_path=args.bench_path,
+        )
         return 0
 
     return 1
