@@ -1,4 +1,4 @@
-"""Owner-locked Telegram remote control & notification bridge for CROP."""
+"""Two-way Antigravity & CROP remote bridge and notification client over Telegram."""
 
 from __future__ import annotations
 
@@ -9,6 +9,8 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -134,14 +136,67 @@ def send_telegram_alert(
     return True
 
 
+def dispatch_to_antigravity(
+    user_text: str,
+    *,
+    model: str = "flash",
+    env_map: dict[str, str] | None = None,
+) -> tuple[bool, str]:
+    """Create an Antigravity agent conversation via ConversationService for a Telegram message."""
+    src = env_map if env_map is not None else os.environ
+    ls_addr = str(src.get("ANTIGRAVITY_LS_ADDRESS", "")).strip()
+    csrf = str(src.get("ANTIGRAVITY_CSRF_TOKEN", "")).strip()
+    proj_id = str(src.get("ANTIGRAVITY_PROJECT_ID", "")).strip()
+
+    if not ls_addr or not csrf:
+        return False, "ANTIGRAVITY_LS_ADDRESS / ANTIGRAVITY_CSRF_TOKEN unavailable in daemon environment."
+
+    url = f"http://{ls_addr}/product.v1.ConversationService/CreateConversation"
+    prompt_text = (
+        "The project owner just sent this message from Telegram (@alawillmbot):\n"
+        f"{user_text}\n\n"
+        "Work in d:\\Awen to answer or carry out the request, then ALWAYS send your concise final reply back "
+        "to the owner's phone via:\n"
+        ".\\.venv\\Scripts\\python.exe -c \"from src.integrations.telegram_bot import send_telegram_alert; "
+        "send_telegram_alert('YOUR MESSAGE')\""
+    )
+    payload: dict[str, Any] = {
+        "title": f"Telegram: {user_text[:48]}",
+        "model": model,
+        "tags": ["telegram"],
+        "prompt": [{"text": prompt_text}],
+    }
+    if proj_id:
+        payload["projectId"] = proj_id
+
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Connect-Protocol-Version": "1",
+            "x-antigravity-csrf-token": csrf,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15.0) as resp:
+            body = json.loads(resp.read().decode("utf-8"))
+        conv_id = str((body.get("conversation") or {}).get("id", "unknown"))
+        return True, conv_id
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError, json.JSONDecodeError) as exc:
+        return False, str(exc)
+
+
 class CROPTelegramBot:
-    """Owner-locked command & live chat router for CROP over Telegram."""
+    """Owner-locked two-way command & Antigravity agent router over Telegram."""
 
     def __init__(
         self,
         client: Any,
         *,
         state_path: str | Path = "data/telegram_state.json",
+        inbox_path: str | Path = "data/telegram_inbox.jsonl",
         weights_path: str | Path = "checkpoints/latest.pt",
         model_config_path: str | Path = "configs/model_20m.yaml",
         discoveries_dir: str | Path = "data/discoveries",
@@ -149,9 +204,11 @@ class CROPTelegramBot:
         bench_path: str | Path = "benchmarks/crop_bench_v1.json",
         allowed_chat_id: int | None = None,
         router: ControllerRouter | None = None,
+        agent_dispatcher: Callable[[str, str], tuple[bool, str]] | None = None,
     ) -> None:
         self.client = client
         self.state_path = Path(state_path)
+        self.inbox_path = Path(inbox_path)
         self.weights_path = Path(weights_path)
         self.model_config_path = Path(model_config_path)
         self.discoveries_dir = Path(discoveries_dir)
@@ -159,27 +216,46 @@ class CROPTelegramBot:
         self.bench_path = Path(bench_path)
 
         self.allowed_chat_id: int | None = allowed_chat_id
+        self.mode: str = "agent"
         self._load_state()
         self._router: ControllerRouter | None = router
+        self._agent_dispatcher = agent_dispatcher or (lambda txt, mdl: dispatch_to_antigravity(txt, model=mdl))
         self._job_lock = threading.Lock()
         self._active_job_name: str | None = None
         self._active_stop_event: threading.Event | None = None
 
     def _load_state(self) -> None:
-        if self.allowed_chat_id is not None or not self.state_path.is_file():
+        if not self.state_path.is_file():
             return
         try:
             data = json.loads(self.state_path.read_text(encoding="utf-8"))
-            if data.get("allowed_chat_id") is not None:
+            if self.allowed_chat_id is None and data.get("allowed_chat_id") is not None:
                 self.allowed_chat_id = int(data["allowed_chat_id"])
+            if data.get("mode") in {"agent", "crop"}:
+                self.mode = str(data["mode"])
         except (OSError, json.JSONDecodeError, ValueError, TypeError):
             return
 
     def _save_state(self) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.state_path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps({"allowed_chat_id": self.allowed_chat_id}, indent=2), encoding="utf-8")
+        payload = {"allowed_chat_id": self.allowed_chat_id, "mode": self.mode}
+        tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         os.replace(tmp, self.state_path)
+
+    def _log_inbox(self, chat_id: int, mode: str, text: str) -> None:
+        try:
+            self.inbox_path.parent.mkdir(parents=True, exist_ok=True)
+            row = {
+                "timestamp_utc": datetime.now(UTC).isoformat(),
+                "chat_id": int(chat_id),
+                "mode": mode,
+                "text": text,
+            }
+            with self.inbox_path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(row) + "\n")
+        except OSError:
+            return
 
     def _get_router(self) -> ControllerRouter:
         if self._router is not None:
@@ -207,7 +283,7 @@ class CROPTelegramBot:
         return self._router
 
     def _format_status(self) -> str:
-        lines = ["CROP Live Status"]
+        lines = [f"CROP + Antigravity Live Status (mode={self.mode})"]
         with self._job_lock:
             lines.append(f"- Active background job: {self._active_job_name or 'idle'}")
 
@@ -249,7 +325,7 @@ class CROPTelegramBot:
         d_free = _disk_free_gb("D:/")
         lines.append(f"- Disk free: C:={c_free} GB | D:={d_free} GB")
         if c_free is not None and c_free < 1.0:
-            lines.append("Warning: C: is critically full — free ~2-5 GB if Chrome/Colab MCP fails to launch.")
+            lines.append("Warning: C: is critically low — free ~2-5 GB if Chrome/Colab stalls.")
         return "\n".join(lines)
 
     def _format_top(self, limit: int = 5) -> str:
@@ -295,13 +371,29 @@ class CROPTelegramBot:
         threading.Thread(target=_runner, daemon=True).start()
         return f"Started '{job_name}' in background. Send /status anytime or /stop to halt it."
 
+    def _run_crop_router(self, query: str) -> str:
+        try:
+            res = self._get_router().handle(query)
+        except (DSLParseError, ValueError, RuntimeError) as exc:
+            return f"CROP error: {exc}"
+        route = res.get("route", "GRAPH_MATH")
+        stmt = res.get("spec_summary", "")
+        expl = res.get("explanation", "")
+        return f"[{route}] {stmt}\n\n{expl}".strip()
+
+    def _run_antigravity_dispatch(self, chat_id: int, prompt_text: str, model: str) -> str:
+        self._log_inbox(chat_id, f"agent:{model}", prompt_text)
+        ok, detail = self._agent_dispatcher(prompt_text, model)
+        if ok:
+            return f"Sent to Antigravity ({model}, conversation {detail}). I'll message you back here as soon as it's done!"
+        return f"Could not reach Antigravity ConversationService ({detail}). Use /crop <question> or /status meanwhile."
+
     def handle_message(self, chat_id: int, text: str) -> str:
         """Process one incoming Telegram message and return the response string."""
         raw = (text or "").strip()
         if not raw:
-            return "Send a command (/help) or ask CROP a math question."
+            return "Send a command (/help) or message me anything."
 
-        # Owner-lock binding: first /start locks bot permanently to sender chat_id
         if self.allowed_chat_id is None:
             self.allowed_chat_id = int(chat_id)
             self._save_state()
@@ -313,17 +405,41 @@ class CROPTelegramBot:
 
         if cmd in {"/start", "/help"}:
             return (
-                "CROP Remote Command Center connected (owner locked).\n\n"
-                "Commands:\n"
-                "/status — Champion score, active job, log counts & disk space\n"
-                "/top [N] — Top N verified proofs & sharp open conjectures\n"
-                "/bench — Run full CROP-Bench v1 evaluation on latest.pt\n"
-                "/discover [mins] — Launch local discovery session (default 20m)\n"
-                "/evolve [hours] — Launch local AFK evolve session (default 2h)\n"
-                "/stop — Stop the currently running background job\n"
-                "/colab — Get 1-click Colab GPU notebook link + C: status\n\n"
-                "Or send any plain math question / theorem to test CROP live!"
+                f"CROP + Antigravity Two-Way Bridge connected (owner locked, default mode: {self.mode}).\n\n"
+                "Chat Directly With Me (Antigravity):\n"
+                "- Any plain message goes straight to Antigravity to run tasks & reply here!\n"
+                "- /agent <msg> — Send task to Antigravity (fast)\n"
+                "- /pro <msg> — Send complex coding/research task to Antigravity (pro)\n"
+                "- /mode [agent|crop] — Switch plain-text default between Antigravity & CROP\n\n"
+                "Direct CROP Controls:\n"
+                "- /crop <question> — Ask CROP's local math/chat brain directly\n"
+                "- /status — Champion score, active job, log counts & disk space\n"
+                "- /top [N] — Top N verified proofs & sharp open conjectures\n"
+                "- /bench — Run CROP-Bench v1 on latest.pt\n"
+                "- /discover [mins] — Launch local discovery session\n"
+                "- /evolve [hours] — Launch local AFK evolve session\n"
+                "- /stop — Stop active background job\n"
+                "- /colab — Get 1-click Colab GPU notebook URL"
             )
+
+        if cmd == "/mode":
+            if len(parts) > 1 and parts[1].lower() in {"agent", "crop"}:
+                self.mode = parts[1].lower()
+                self._save_state()
+                return f"Default plain-text mode set to: {self.mode}"
+            return f"Current mode: {self.mode}. Usage: /mode agent or /mode crop"
+
+        if cmd in {"/agent", "/pro"}:
+            body = raw.split(None, 1)[1].strip() if len(parts) > 1 else ""
+            if not body:
+                return f"Usage: {cmd} <instruction or message>"
+            return self._run_antigravity_dispatch(chat_id, body, model="pro" if cmd == "/pro" else "flash")
+
+        if cmd == "/crop":
+            body = raw.split(None, 1)[1].strip() if len(parts) > 1 else ""
+            if not body:
+                return "Usage: /crop <math question or chat>"
+            return self._run_crop_router(body)
 
         if cmd == "/status":
             return self._format_status()
@@ -339,7 +455,7 @@ class CROPTelegramBot:
 
         if cmd == "/colab":
             c_free = _disk_free_gb("C:/")
-            note = f" (Warning: C: free={c_free} GB)" if (c_free is not None and c_free < 1.0) else ""
+            note = f" (C: free={c_free} GB)" if c_free is not None else ""
             return f"Open CROP v3 GPU Max notebook directly in Google Colab:\n{_COLAB_URL}{note}"
 
         if cmd == "/stop":
@@ -420,21 +536,15 @@ class CROPTelegramBot:
 
             return self._start_background(chat_id, f"evolve({hrs:.1f}h)", _do_evo)
 
-        # Plain-text message -> ControllerRouter
-        try:
-            res = self._get_router().handle(raw)
-        except (DSLParseError, ValueError, RuntimeError) as exc:
-            return f"CROP error: {exc}"
-        route = res.get("route", "GRAPH_MATH")
-        stmt = res.get("spec_summary", "")
-        expl = res.get("explanation", "")
-        return f"[{route}] {stmt}\n\n{expl}".strip()
+        if self.mode == "agent":
+            return self._run_antigravity_dispatch(chat_id, raw, model="flash")
+        return self._run_crop_router(raw)
 
     def run_forever(self, stop_event: threading.Event | None = None) -> None:
         """Poll Telegram updates until stopped."""
         me = self.client.get_me()
         username = me.get("username", "bot")
-        print(f"[telegram] Connected as @{username} (owner={self.allowed_chat_id or 'unbound — waiting for /start'})")
+        print(f"[telegram] Connected as @{username} (owner={self.allowed_chat_id or 'unbound'}, mode={self.mode})")
         offset: int | None = None
         while not (stop_event is not None and stop_event.is_set()):
             try:

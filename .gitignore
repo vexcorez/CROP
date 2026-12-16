@@ -15,3 +15,4 @@ checkpoints/
 .env
 .env.*
 data/telegram_state.json
+data/telegram_inbox.jsonl
